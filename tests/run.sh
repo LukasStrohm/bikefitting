@@ -25,6 +25,9 @@ if [ ! -x "$CHROME" ]; then
 fi
 
 mkdir -p "$SCRATCH"
+# HTTP-Cache des Test-Profils leeren: Sonst lädt Chrome evtl. alte JS/CSS-Dateien
+# (http.server sendet Last-Modified, lange unveränderte Dateien gelten dann als „frisch“).
+rm -rf "$PROFILE/Default/Cache" "$PROFILE/Default/Code Cache"
 SERVER_PID=""
 
 # Aufräumen – läuft auch bei Fehler oder Strg+C

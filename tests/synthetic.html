@@ -450,8 +450,9 @@ try {
   const s6 = item(L6.A, "saddleHeight");
   const exp6 = expectedSaddleMm(trueFlex(pHigh), mid([33, 43]), 165);
   check("Gesamtänderung", `${mmText(exp6)} ± 2`, mmText(s6.mm?.totalMm), near(s6.mm?.totalMm, exp6, 2));
-  check("Verhältnis zu 172,5 mm", (165 / 172.5).toFixed(3), (s6.mm.totalMm / s2.mm.totalMm).toFixed(3),
-    near(s6.mm.totalMm / s2.mm.totalMm, 165 / 172.5, 0.002));
+  const CRANK0 = CONFIG.metrics.crankLengthDefaultMm;   // Standard (170 mm)
+  check(`Verhältnis zu ${String(CRANK0).replace(".", ",")} mm (Standard)`, (165 / CRANK0).toFixed(3), (s6.mm.totalMm / s2.mm.totalMm).toFixed(3),
+    near(s6.mm.totalMm / s2.mm.totalMm, 165 / CRANK0, 0.002));
 
   section("L7: Sattel weit hinten (gleiche Kniebeugung) → Hüftwinkel eng → Sattel nach vorne");
   const pBack = makePerson({ hip: hipAt(25) });

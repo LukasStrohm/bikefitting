@@ -58,7 +58,7 @@
           <select id="intensity-select"></select>
         </p>
         <p class="hint small">
-          Die Kurbellänge steht meist auf der Innenseite der Kurbel (z. B. „172.5“). Sie dient als Maßstab für mm-Angaben.
+          Die Kurbellänge steht meist auf der Innenseite der Kurbel (z. B. „170“). Sie dient als Maßstab für mm-Angaben.
           Alle Angaben lassen sich auch nach der Analyse ändern – die Bewertung rechnet sofort neu.
         </p>
       </fieldset>
@@ -126,11 +126,13 @@
         <p class="hint small">
           Höhe des kameranahen Knöchels über die Videozeit. Gestrichelt: Beginn jeder Kurbelumdrehung (9 Uhr).
           ● UT (Fuß unten), ○ OT (Fuß oben); grün mit ✓ = ausgewertet, orange mit ✗ = verworfen (Grund in der Tabelle).
-          Mit der Maus oder den Pfeiltasten (Diagramm anklicken) lassen sich einzelne Zeitpunkte ansehen.
+          Mit der Maus, durch Tippen oder mit den Pfeiltasten (Diagramm anklicken) lassen sich einzelne Zeitpunkte ansehen.
         </p>
         <div class="chart-wrap">
-          <canvas id="ankle-chart" class="time-chart" tabindex="0" aria-label="Diagramm: Knöchel-Höhe über die Videozeit mit Tret-Zyklen; Werte in der Tabelle darunter"></canvas>
+          <div class="chart-scroll"><canvas id="ankle-chart" class="time-chart" tabindex="0" aria-label="Diagramm: Knöchel-Höhe über die Videozeit mit Tret-Zyklen; Werte in der Tabelle darunter"></canvas></div>
+          <canvas class="chart-axis" aria-hidden="true"></canvas>
           <div id="chart-tooltip" class="chart-tooltip" role="status" hidden></div>
+          <p class="scroll-hint hint small" hidden>← seitlich scrollen →</p>
         </div>
         <div id="diagnose-table"></div>
         <p class="row">
@@ -159,11 +161,13 @@
       <h3>Kniebeugung über die Zeit</h3>
       <p class="hint small">
         ● UT (Fuß unten), ○ OT (Fuß oben); grün mit ✓ = ausgewertet, orange mit ✗ = verworfen.
-        Mit der Maus oder den Pfeiltasten (Diagramm anklicken) lassen sich einzelne Zeitpunkte ansehen.
+        Mit der Maus, durch Tippen oder mit den Pfeiltasten (Diagramm anklicken) lassen sich einzelne Zeitpunkte ansehen.
       </p>
       <div class="chart-wrap">
-        <canvas id="knee-chart" class="time-chart" tabindex="0" aria-label="Diagramm: Kniebeugung in Grad über die Videozeit mit UT und OT je Tret-Zyklus; Medianwerte in der Tabelle darüber"></canvas>
+        <div class="chart-scroll"><canvas id="knee-chart" class="time-chart" tabindex="0" aria-label="Diagramm: Kniebeugung in Grad über die Videozeit mit UT und OT je Tret-Zyklus; Medianwerte in der Tabelle darüber"></canvas></div>
+        <canvas class="chart-axis" aria-hidden="true"></canvas>
         <div id="knee-tooltip" class="chart-tooltip" role="status" hidden></div>
+        <p class="scroll-hint hint small" hidden>← seitlich scrollen →</p>
       </div>
     </section>
 

@@ -503,11 +503,11 @@ function renderResults() {
       <li>Modell: ${analysis.model.model} (${analysis.model.backend} ${analysis.model.version}, ${analysis.model.delegate}),
           Laufzeit ${num(t.totalMs / 1000, 1)} s, davon Erkennung ${num(t.detectMs / t.frames, 0)} ms/Frame</li>
     </ul>
-    <table>
+    <div class="table-scroll"><table>
       <thead><tr><th>Punkt (kameranah)</th><th>Confidence ok</th><th>Fuß unplausibel</th>
         <th>Ausreißer entfernt</th><th>Frames interpoliert</th><th>Gültig nach Filter</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table></div>`;
 
   renderComparison();
   renderMetrics();
@@ -546,13 +546,14 @@ function renderMetrics() {
       `<td class="evidence">${ev.icon} ${ev.label}</td><td class="note">${note}</td></tr>`;
   }).join("");
   $("metrics-table").innerHTML = `
-    <table class="metrics-table">
+    <div class="table-scroll"><table class="metrics-table">
       <thead><tr><th>Metrik</th><th>Median</th><th>IQR</th><th>Zyklen</th><th>Zielbereich</th><th>Bewertung</th><th>Evidenz</th><th>Hinweis</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table></div>`;
   // Diagramm erst zeichnen, wenn die Karte sichtbar ist (sonst hat das Canvas keine Breite)
   if (metricsCard.hidden) return;
   redrawKneeChart = createTimeChart($("knee-chart"), $("knee-tooltip"), {
+    ...CONFIG.charts,   // Mindestbreite je Umdrehung, max. Canvas-Breite
     values: metrics.kneeSeries,
     videoFps: processed.videoFps,
     revolutions: metrics.revolutions,
@@ -682,6 +683,7 @@ function renderDiagnose() {
   const vt = (f) => num(f / processed.videoFps, 1);
   // Bild-y: kleine Werte = oben im Bild = oben im Diagramm
   redrawChart = createTimeChart($("ankle-chart"), $("chart-tooltip"), {
+    ...CONFIG.charts,   // Mindestbreite je Umdrehung, max. Canvas-Breite
     values: processed.points.ankle.map((p) => (p ? p.y : null)),
     videoFps: processed.videoFps,
     revolutions: revs,
@@ -695,10 +697,10 @@ function renderDiagnose() {
     `<td>${num(r.duration, 2)} s</td><td>${num(r.rpm, 0)}</td>` +
     `<td>${r.accepted ? "✓ ausgewertet" : `✗ ${r.reason}`}</td></tr>`).join("");
   $("diagnose-table").innerHTML = revs.length
-    ? `<table>
+    ? `<div class="table-scroll"><table>
         <thead><tr><th>Nr.</th><th>Videozeit</th><th>Dauer (echt)</th><th>U/min (echt)</th><th>Status</th></tr></thead>
         <tbody>${rows}</tbody>
-      </table>`
+      </table></div>`
     : `<p class="msg warn">Keine einzige Kurbelumdrehung gefunden – ist der Knöchel gut sichtbar?</p>`;
 }
 
@@ -717,11 +719,11 @@ function renderComparison() {
   }).join("");
   $("comparison").innerHTML = `
     <h3>Modellvergleich (dieses Video)</h3>
-    <table>
+    <div class="table-scroll"><table>
       <thead><tr><th>Modell</th><th>Hardware</th><th>Bilder/s</th><th>Laufzeit gesamt</th><th>Erkennung/Frame</th>
         <th>Brauchbare Frames</th><th>Zyklen</th><th>Kniebeugung UT Median</th><th>IQR</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>
+    </table></div>
     <p class="hint">Kleinerer IQR = gleichmäßigere Messung über die Zyklen. Laufzeit gesamt enthält auch das Springen im Video.</p>`;
 }
 
@@ -873,11 +875,11 @@ function renderManualFrames() {
       `<td class="actions">${actions}</td></tr>`;
   }).join("");
   $("manual-frames").innerHTML = `
-    <table class="manual-table">
+    <div class="table-scroll"><table class="manual-table">
       <thead><tr><th>Standbild</th><th class="num">Zyklus</th><th class="num">Videozeit</th><th class="left">Markierung</th>
         <th class="num">manuell</th>${head}<th class="left">Aktion</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>
+    </table></div>
     <p class="hint small">Winkel je Frame ohne Ausgleich zum genauen UT (der steht in der Frame-Ansicht).
       Modellwerte = gefilterte Punkte der kameranahen Seite am selben Frame.</p>`;
 }
@@ -1066,26 +1068,30 @@ function renderFrameResult() {
   if (A.repeat) notes.push("Δ zum Modell = Modell − Mittel beider Markierungen.");
   el.innerHTML = `
     <h3>Winkel an diesem Frame</h3>
-    <table class="manual-table">
+    <div class="table-scroll"><table class="manual-table">
       <thead><tr><th>Winkel</th><th class="num">manuell</th>${repHead}${modelHead}</tr></thead>
       <tbody>${angleRows}</tbody>
-    </table>
+    </table></div>
     <h3>Abstand der Punkte zur Markierung</h3>
-    <table class="manual-table">
+    <div class="table-scroll"><table class="manual-table">
       <thead><tr><th>Landmarke</th>${runViews.map((v) => `<th class="num">${v.label}</th>`).join("")}${A.repeat ? '<th class="num">2. Markierung</th>' : ""}</tr></thead>
       <tbody>${pointRows}</tbody>
-    </table>
+    </table></div>
     <p class="hint small">mm über den Maßstab der Kurbellänge (Näherung).${ppm ? "" : " Maßstab fehlt."}</p>
     ${notes.map((n) => `<p class="hint small">${n}</p>`).join("")}`;
 }
 
 // Zusammenfassung über alle markierten Frames + welche Werte in die Bewertung gehen
+// Kurztext für die Tabelle + ausführlicher Text als Tooltip
 const JUDGE_TEXT = {
-  single: () => "nur ein Modell analysiert",
-  tooFew: () => `zu wenige Frames (mind. ${MC.minFrames} je Modell)`,
-  noRepeat: (j) => `${j.closer} näher (um ${num(j.diff, 1)}°) – Wiederholbarkeit unbekannt: mindestens einen Frame nochmal markieren`,
-  undecided: (j) => `nicht entscheidbar: Unterschied ${num(j.diff, 1)}° ≤ Streuung beim Markieren ${num(j.rep, 1)}°`,
-  closer: (j) => `<strong>${j.closer} näher</strong> (um ${num(j.diff, 1)}°, Streuung beim Markieren ${num(j.rep, 1)}°)`,
+  single: () => ["nur ein Modell", "Für den Vergleich das Video auch mit dem anderen Modell analysieren."],
+  tooFew: () => ["zu wenige Frames", `Mindestens ${MC.minFrames} markierte Frames je Modell nötig.`],
+  noRepeat: (j) => [`${j.closer} näher? (ohne Wiederholung)`,
+    `${j.closer} liegt um ${num(j.diff, 1)}° näher. Wiederholbarkeit unbekannt – mindestens einen Frame nochmal (blind) markieren.`],
+  undecided: (j) => [`nicht entscheidbar (${num(j.diff, 1)}° ≤ ${num(j.rep, 1)}°)`,
+    `Unterschied der Modelle ${num(j.diff, 1)}° ist nicht größer als die Streuung beim Markieren (${num(j.rep, 1)}°).`],
+  closer: (j) => [`<strong>${j.closer} näher</strong> (${num(j.diff, 1)}° > ${num(j.rep, 1)}°)`,
+    `${j.closer} liegt im Median um ${num(j.diff, 1)}° näher an der Markierung; die Streuung beim Markieren ist ${num(j.rep, 1)}°.`],
 };
 
 function renderManualSummary() {
@@ -1106,7 +1112,8 @@ function renderManualSummary() {
   const dir = dirNow(), ppm = pxPerMmNow();
   const S = summarizeComparison(entries, labels);
   const R = summarizeRepeatability(entries, dir, ppm);
-  const head = labels.map((l) => `<th class="num">${l}: Abw. Median</th><th class="num">${l}: Median |Δ|</th>`).join("");
+  const head = labels.map((l) => `<th class="num">${l}<br>Abw. Median</th><th class="num">${l}<br>Median |Δ|</th>`).join("");
+  const details = [];   // ausführliche Einschätzung (Tooltip erscheint auf dem Handy nicht)
   const angleRows = MANUAL_ANGLES.map((d) => {
     const cells = labels.map((l) => {
       const s = S.angles[d.key][l];
@@ -1114,8 +1121,10 @@ function renderManualSummary() {
     }).join("");
     const r = R.angles[d.key];
     const j = judgeModels(S, R, d.key, labels, MC.minFrames);
+    const [short, long] = JUDGE_TEXT[j.status](j);
+    details.push(`<li><strong>${d.label}:</strong> ${long}</li>`);
     return `<tr><td>${d.label} <span class="hint">(${d.phases.join("/")})</span></td>${cells}` +
-      `<td class="num">${r.n ? `${deg(r.mad)} (n=${r.n})` : "–"}</td><td class="left">${JUDGE_TEXT[j.status](j)}</td></tr>`;
+      `<td class="num">${r.n ? `${deg(r.mad)} (n=${r.n})` : "–"}</td><td class="left judge" title="${long}">${short}</td></tr>`;
   }).join("");
   const pointRows = MANUAL_LANDMARKS.map((l) => {
     const cells = labels.map((lb) => `<td class="num">${S.points[l.name]?.[lb]?.n ? pxMm(S.points[l.name][lb]) : "–"}</td>`).join("");
@@ -1126,17 +1135,18 @@ function renderManualSummary() {
     <h3>Modellvergleich über alle markierten Frames</h3>
     <p class="status">Frame-Auswahl aus Lauf <strong>${manual.source.label}</strong> · ${entries.length} Frames markiert,
       davon ${R.frames} zweimal (Wiederholbarkeit).</p>
-    <table class="manual-table">
+    <div class="table-scroll"><table class="manual-table">
       <thead><tr><th>Winkel (Standbilder)</th>${head}<th class="num">Wiederholbarkeit Median |Δ|</th><th class="left">Einschätzung</th></tr></thead>
       <tbody>${angleRows}</tbody>
-    </table>
+    </table></div>
     <p class="hint small">Abw. Median = Median von (Modell − manuell), mit Vorzeichen: zeigt eine systematische Verschiebung
       (z. B. +4° = Modell misst größer). Median |Δ| = typische Abweichung. Wiederholbarkeit = Abweichung zwischen zwei blinden
       Markierungen desselben Frames. Ist der Unterschied der Modelle nicht größer, lässt sich nicht sagen, welches näher liegt.</p>
-    <table class="manual-table">
+    <details class="small"><summary>Einschätzung im Detail</summary><ul>${details.join("")}</ul></details>
+    <div class="table-scroll"><table class="manual-table">
       <thead><tr><th>Landmarke: Median Abstand</th>${labels.map((l) => `<th class="num">${l}</th>`).join("")}<th class="num">Wiederholbarkeit</th></tr></thead>
       <tbody>${pointRows}</tbody>
-    </table>
+    </table></div>
     <h3>In der Bewertung</h3>
     <ul class="small">${applied}</ul>`;
 }

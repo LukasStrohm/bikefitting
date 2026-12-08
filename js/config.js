@@ -9,8 +9,9 @@ export const CONFIG = {
     mediapipe: {
       // Version der Bibliothek @mediapipe/tasks-vision (fest gepinnt, damit nichts unerwartet bricht)
       libVersion: "1.3.0",
-      // Standard-Modell; in der UI umschaltbar
-      variant: "full",
+      // Standard-Modell; in der UI umschaltbar. heavy, weil es im Vergleich mit manuellen Markierungen
+      // die Kniebeugung am UT deutlich näher traf (siehe CLAUDE.md, M5-Ergebnis); full bleibt als „schneller“
+      variant: "heavy",
       variants: {
         full:  { label: "full (schneller)", sizeMB: 9.4 },
         heavy: { label: "heavy (genauer, langsamer)", sizeMB: 30.7 },
@@ -64,7 +65,7 @@ export const CONFIG = {
     minCycleCoverage: 0.8,
     // Maßstab px -> mm: Durchmesser der Knöchel-Bahn ≈ 2 × Kurbellänge (Näherung).
     // Standardwert der Eingabe „Kurbellänge“
-    crankLengthDefaultMm: 172.5,
+    crankLengthDefaultMm: 170,
   },
 
   // Eingaben zum Fitting (Karte 1). Auch nach der Analyse änderbar.
@@ -128,6 +129,15 @@ export const CONFIG = {
     searchRadius: 12,        // Suchbereich ± px
     warnShiftRel: 0.015,     // Warnung ab Verschiebung > 1,5 % der Bildbreite
     maxLostRate: 0.2,        // Anteil Frames, in denen der Hintergrund nicht wiedergefunden wird
+  },
+
+  // Diagramme über die Videozeit (Kniebeugung, Knöchel-Bahn)
+  charts: {
+    // Mindestbreite einer Kurbelumdrehung (CSS-px). Ist das Diagramm dann breiter als die Karte,
+    // scrollt es waagerecht (y-Achse bleibt stehen). Auf dem Desktop passen ~30 Umdrehungen ohne Scrollen.
+    minRevolutionPx: 25,
+    // Größte Canvas-Breite in Gerätepixeln (Browser-Grenze); darüber wird die Auflösung reduziert
+    maxCanvasPx: 16384,
   },
 
   // Manuelle Korrektur an UT-/OT-Standbildern (Meilenstein 5)

@@ -22,11 +22,21 @@ const M = { left: 64, right: 16, top: 28, bottom: 40 };  // Ränder in CSS-Pixel
 //   axis: "deg" (Achse in Grad) | {top, bottom} (nur Beschriftung oben/unten, z. B. Pixel ohne Maßstab)
 //   valueText: (v) => Text für den Tooltip, oder null
 //   gapText: (i) => Text für Frame i, wenn dort kein Wert vorliegt (welcher Punkt fehlt, warum), oder null
+//   minRevolutionPx: Mindestbreite einer Umdrehung (px); maxCanvasPx: größte Canvas-Breite in Gerätepixeln
 // }
+// Aufbau im HTML (siehe index.html):
+//   .chart-wrap > .chart-scroll > canvas.time-chart   (scrollt waagerecht, wenn das Diagramm breiter ist)
+//              > canvas.chart-axis                    (y-Achse, bleibt beim Scrollen stehen)
+//              > .chart-tooltip, .scroll-hint
 // Gibt eine Funktion zurück, die das Diagramm neu zeichnet (z. B. bei Größenänderung).
 export function createTimeChart(canvas, tooltip, data) {
   const ctx = canvas.getContext("2d");
-  let hover = null; // Frame unter dem Mauszeiger / Tastatur-Fokus
+  const wrap = canvas.closest(".chart-wrap");
+  const scroller = canvas.closest(".chart-scroll");
+  const axisCanvas = wrap.querySelector(".chart-axis");
+  const axisCtx = axisCanvas.getContext("2d");
+  const hint = wrap.querySelector(".scroll-hint");
+  let hover = null; // Frame unter dem Mauszeiger / Finger / Tastatur-Fokus
 
   const vals = data.values.filter((v) => v != null);
   let vMin = Math.min(...vals), vMax = Math.max(...vals);
@@ -50,14 +60,30 @@ export function createTimeChart(canvas, tooltip, data) {
   };
   const frameAtX = (px) => Math.round(((px - M.left) / (W - M.left - M.right)) * tMax * data.videoFps);
 
+  // Typische Dauer einer Umdrehung in Frames (Median) -> Mindestbreite des Diagramms
+  const revFrames = data.revolutions.map((r) => r.end - r.start).sort((a, b) => a - b);
+  const medianRevFrames = revFrames.length ? revFrames[Math.floor(revFrames.length / 2)] : null;
+
+  // CSS-Breite: Kartenbreite, aber mindestens minRevolutionPx je Umdrehung
+  function layoutWidth() {
+    const avail = scroller.clientWidth;
+    const minPlot = medianRevFrames && data.minRevolutionPx ? (n / medianRevFrames) * data.minRevolutionPx : 0;
+    return Math.max(avail, Math.ceil(M.left + M.right + minPlot));
+  }
+
   function draw() {
+    const width = layoutWidth();
+    canvas.style.width = `${width}px`;
+    const scrollable = width > scroller.clientWidth + 1;
+    if (hint) hint.hidden = !scrollable;
     // Schärfe auf hochauflösenden Displays: intern in Gerätepixeln zeichnen
-    const dpr = window.devicePixelRatio || 1;
-    W = canvas.clientWidth;
+    // (bei sehr breiten Diagrammen begrenzt durch die maximale Canvas-Größe des Browsers)
+    const dpr = Math.min(window.devicePixelRatio || 1, (data.maxCanvasPx ?? Infinity) / width);
+    W = width;
     H = canvas.clientHeight;
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
     ctx.fillStyle = C.surface;
     ctx.fillRect(0, 0, W, H);
     ctx.font = "12px system-ui, sans-serif";
@@ -82,19 +108,15 @@ export function createTimeChart(canvas, tooltip, data) {
     }
     ctx.fillText("Videozeit", (M.left + W - M.right) / 2, H - 6);
 
-    // y-Achse: Grad mit Gitterlinien, oder nur „oben/unten“
-    ctx.textAlign = "right";
+    // Gitterlinien der y-Achse (Beschriftung: drawAxis, steht beim Scrollen fest)
     if (degStep) {
+      ctx.strokeStyle = C.grid;
       for (let v = lo; v <= hi + 1e-9; v += degStep) {
         const y = Y(v);
-        ctx.strokeStyle = C.grid;
         ctx.beginPath(); ctx.moveTo(M.left, y); ctx.lineTo(W - M.right, y); ctx.stroke();
-        ctx.fillText(`${v}°`, M.left - 8, y + 4);
       }
-    } else {
-      ctx.fillText(data.axis.top, M.left - 8, M.top + 10);
-      ctx.fillText(data.axis.bottom, M.left - 8, H - M.bottom - 4);
     }
+    drawAxis();
 
     // Grenzen der Umdrehungen (9 Uhr)
     ctx.setLineDash([3, 3]);
@@ -140,6 +162,50 @@ export function createTimeChart(canvas, tooltip, data) {
     }
   }
 
+  // y-Achse auf eigenem Canvas links über dem Diagramm (scrollt nicht mit)
+  function drawAxis() {
+    const dpr = window.devicePixelRatio || 1;
+    axisCanvas.style.width = `${M.left}px`;
+    axisCanvas.style.height = `${H}px`;
+    axisCanvas.width = Math.round(M.left * dpr);
+    axisCanvas.height = Math.round(H * dpr);
+    const a = axisCtx;
+    a.setTransform(dpr, 0, 0, dpr, 0, 0);
+    a.fillStyle = C.surface;
+    a.fillRect(0, 0, M.left, H);
+    a.font = "12px system-ui, sans-serif";
+    a.fillStyle = C.text;
+    a.textAlign = "right";
+    if (degStep) {
+      for (let v = lo; v <= hi + 1e-9; v += degStep) a.fillText(`${v}°`, M.left - 8, Y(v) + 4);
+    } else {
+      a.fillText(data.axis.top, M.left - 8, M.top + 10);
+      a.fillText(data.axis.bottom, M.left - 8, H - M.bottom - 4);
+    }
+    // feine Linie als Achse
+    a.strokeStyle = C.grid;
+    a.beginPath(); a.moveTo(M.left - 0.5, M.top); a.lineTo(M.left - 0.5, H - M.bottom); a.stroke();
+  }
+
+  // Markierten Zeitpunkt in den sichtbaren Bereich scrollen (Tastatur)
+  function scrollIntoView(i) {
+    const x = X(i), margin = 24;
+    const left = scroller.scrollLeft + M.left + margin;
+    const right = scroller.scrollLeft + scroller.clientWidth - margin;
+    if (x < left) scroller.scrollLeft = Math.max(0, x - M.left - margin);
+    else if (x > right) scroller.scrollLeft = x - scroller.clientWidth + margin;
+  }
+
+  // Tooltip neben den markierten Punkt, aber innerhalb des sichtbaren Bereichs
+  function placeTooltip() {
+    if (hover == null || tooltip.hidden) return;
+    const visW = wrap.clientWidth;
+    const x = X(hover) - scroller.scrollLeft;
+    const left = Math.min(x + 12, visW - tooltip.offsetWidth - 4);
+    tooltip.style.left = `${Math.max(M.left + 4, left)}px`;
+    tooltip.style.top = `${M.top}px`;
+  }
+
   // Punkt mit 2 px hellem Ring (bleibt auf der Linie sichtbar)
   function marker(x, y, color, filled) {
     ctx.beginPath();
@@ -177,10 +243,7 @@ export function createTimeChart(canvas, tooltip, data) {
       : "keine vollständige Umdrehung";
     tooltip.append(line2);
     tooltip.hidden = false;
-    // neben den Hover-Punkt, aber innerhalb des Diagramms
-    const left = Math.min(X(hover) + 12, W - tooltip.offsetWidth - 4);
-    tooltip.style.left = `${Math.max(4, left)}px`;
-    tooltip.style.top = `${M.top}px`;
+    placeTooltip();
   }
 
   function hideTooltip() {
@@ -189,18 +252,29 @@ export function createTimeChart(canvas, tooltip, data) {
     draw();
   }
 
-  canvas.onpointermove = (e) => {
-    const rect = canvas.getBoundingClientRect();
-    showTooltip(frameAtX(e.clientX - rect.left));
-  };
-  canvas.onpointerleave = hideTooltip;
+  const atPointer = (e) => frameAtX(e.clientX - canvas.getBoundingClientRect().left);
+  // Maus: Tooltip folgt dem Zeiger. Touch: Tippen zeigt den Zeitpunkt, Wischen scrollt das Diagramm
+  canvas.onpointermove = (e) => { if (e.pointerType === "mouse") showTooltip(atPointer(e)); };
+  canvas.onpointerdown = (e) => { if (e.pointerType !== "mouse") showTooltip(atPointer(e)); };
+  canvas.onpointerleave = (e) => { if (e.pointerType === "mouse") hideTooltip(); };
   canvas.onblur = hideTooltip;
-  // Tastatur: Pfeiltasten bewegen das Fadenkreuz (Umschalt = große Schritte)
+  // Touch: Tippen außerhalb des Diagramms blendet den Tooltip aus
+  // (je Diagramm nur ein Listener – createTimeChart läuft bei jeder Neuberechnung erneut)
+  const doc = canvas.ownerDocument;
+  if (wrap.hideOutside) doc.removeEventListener("pointerdown", wrap.hideOutside);
+  wrap.hideOutside = (e) => {
+    if (hover != null && e.pointerType !== "mouse" && !wrap.contains(e.target)) hideTooltip();
+  };
+  doc.addEventListener("pointerdown", wrap.hideOutside);
+  scroller.onscroll = placeTooltip;
+  // Tastatur: Pfeiltasten bewegen das Fadenkreuz (Umschalt = große Schritte), Diagramm scrollt mit
   canvas.onkeydown = (e) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     const stepFrames = e.shiftKey ? data.videoFps : Math.max(1, Math.round(data.videoFps / 10));
-    showTooltip((hover ?? 0) + (e.key === "ArrowRight" ? stepFrames : -stepFrames));
+    const next = Math.min(n - 1, Math.max(0, (hover ?? 0) + (e.key === "ArrowRight" ? stepFrames : -stepFrames)));
+    scrollIntoView(next);
+    showTooltip(next);
   };
 
   draw();
