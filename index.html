@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bike-Fitting Rennrad</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header>
+    <h1>Bike-Fitting Rennrad</h1>
+    <p class="disclaimer">
+      Richtwerte, kein Ersatz für ein professionelles Bike-Fitting.
+      Bei Schmerzen bitte eine Fachperson aufsuchen.
+      Videos werden nur in deinem Browser analysiert und verlassen nie dein Gerät.
+    </p>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>1. Video Seitenansicht</h2>
+      <label class="upload">
+        <input type="file" id="side-video-input" accept="video/*">
+      </label>
+      <p id="status" class="status">Bitte ein Video der Seitenansicht wählen.</p>
+    </section>
+
+    <section class="card" id="player" hidden>
+      <div class="video-wrap">
+        <video id="video" controls playsinline muted></video>
+        <canvas id="overlay"></canvas>
+      </div>
+      <p class="legend">
+        <span class="dot left"></span> linke Körperseite
+        <span class="dot right"></span> rechte Körperseite
+      </p>
+    </section>
+  </main>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

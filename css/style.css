@@ -1,0 +1,67 @@
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: #f4f5f7;
+  color: #1d1f23;
+  line-height: 1.5;
+}
+
+header, main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+h1 { margin: 0.5rem 0; }
+h2 { margin-top: 0; font-size: 1.15rem; }
+
+.disclaimer {
+  background: #fff6e0;
+  border-left: 4px solid #e0a800;
+  padding: 0.6rem 0.8rem;
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.card {
+  background: #fff;
+  border-radius: 8px;
+  padding: 1rem;
+  margin-bottom: 1rem;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.status { color: #555; font-size: 0.95rem; }
+
+/* Canvas liegt exakt über dem Video */
+.video-wrap {
+  position: relative;
+  width: 100%;
+}
+.video-wrap video {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #000;
+}
+.video-wrap canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none; /* Klicks gehen an die Video-Steuerung */
+}
+
+.legend { font-size: 0.9rem; color: #555; }
+.dot {
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 50%;
+  margin: 0 0.3rem 0 0.8rem;
+  vertical-align: middle;
+}
+.dot.left  { background: #3fa9f5; }
+.dot.right { background: #ff7a3d; }
