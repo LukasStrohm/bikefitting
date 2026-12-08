@@ -151,8 +151,9 @@
       <p class="hint small">
         Je Metrik der Median über alle ausgewerteten Tret-Zyklen, dazu die Streuung (IQR = Bereich der mittleren 50 %).
         Bewertung: <strong>im Bereich</strong> · <strong>knapp daneben</strong> (Abweichung höchstens so groß wie die
-        Messunsicherheit – im Rahmen der Messgenauigkeit ok) · <strong>deutlich daneben</strong> (→ Empfehlung in Karte 4).
+        Messunsicherheit – im Rahmen der Messgenauigkeit ok) · <strong>deutlich daneben</strong> (→ Empfehlung in Karte 5).
         🟢 Studienbasiert · 🟠 Faustregel · ⚪ Nur Info (keine Bewertung).
+        ✋ = Wert aus manuell markierten Standbildern (Karte 4), der Modellwert steht dann im Hinweis.
       </p>
       <div id="metrics-table"></div>
       <h3>Kniebeugung über die Zeit</h3>
@@ -166,8 +167,65 @@
       </div>
     </section>
 
+    <section class="card" id="manual-card" hidden>
+      <h2>4. Manuelle Korrektur und Modellvergleich</h2>
+      <p class="hint small">
+        Pose-Modelle setzen Gelenkzentren anders als Bike-Fitter. Hier setzt du die Punkte an einzelnen Standbildern
+        selbst auf die anatomischen Landmarken. Ab <span id="manual-min-frames"></span> markierten Frames je Metrik
+        verwendet die Bewertung die manuellen Werte (gekennzeichnet mit ✋). Zusätzlich siehst du, wie weit full und heavy
+        auf denselben Frames von deiner Markierung abweichen.
+      </p>
+      <p class="msg info">
+        „Näher an der manuellen Markierung“ heißt <strong>näher an der Bike-Fitting-Konvention</strong>
+        (Trochanter, lateraler Gelenkspalt, Malleolus), nicht automatisch „wahrer“. Die Zielbereiche (Millour u. a.)
+        wurden mit genau diesen Hautmarkern gemessen. Deshalb ist die manuelle Markierung die richtige Bezugsgröße für die Bewertung.
+      </p>
+      <details class="tips">
+        <summary>Anleitung: Landmarken und Bedienung</summary>
+        <ul id="manual-landmark-help"></ul>
+        <ul>
+          <li><strong>Tape-Marker helfen:</strong> farbige Klebepunkte vor dem Filmen auf Trochanter, seitlichen Kniegelenkspalt,
+            Außenknöchel, Schulter, Ellbogen und Handgelenk kleben. Dann musst du die Landmarken nicht durch die Kleidung ertasten.</li>
+          <li>Die Punkte werden <strong>blind</strong> gesetzt: Die Modellpunkte bleiben bis „Fertig“ ausgeblendet, damit sie dich nicht beeinflussen.</li>
+          <li>Klick ins Bild setzt den aktiven Punkt, danach ist der nächste dran. Punkte lassen sich ziehen; Pfeiltasten verschieben
+            den aktiven Punkt um 1 px (mit Umschalt 5 px). Mausrad oder + / − zoomt, Ziehen neben einem Punkt verschiebt das Bild.</li>
+          <li>„Nochmal markieren (blind)“: denselben Frame ein zweites Mal markieren, ohne die erste Markierung zu sehen.
+            Die Abweichung zeigt, wie genau das manuelle Setzen selbst ist.</li>
+        </ul>
+      </details>
+      <p id="manual-source" class="status"></p>
+      <div id="manual-frames"></div>
+
+      <div id="manual-editor" class="manual-editor" hidden>
+        <h3 id="manual-editor-title"></h3>
+        <p id="manual-editor-hint" class="status"></p>
+        <div class="editor-toolbar">
+          <span>Zoom:</span>
+          <button type="button" class="secondary small-btn" data-zoom="1">1×</button>
+          <button type="button" class="secondary small-btn" data-zoom="2">2×</button>
+          <button type="button" class="secondary small-btn" data-zoom="4">4×</button>
+          <span id="manual-zoom" class="status"></span>
+          <span id="manual-layer-toggles" class="layer-toggles"></span>
+        </div>
+        <div class="editor-layout">
+          <canvas id="manual-canvas" class="marker-canvas" tabindex="0"
+            aria-label="Standbild zum Markieren. Klick setzt den aktiven Punkt, Pfeiltasten verschieben ihn."></canvas>
+          <ol id="manual-landmarks" class="landmark-list"></ol>
+        </div>
+        <div class="controls">
+          <button type="button" id="manual-done">Fertig</button>
+          <button type="button" id="manual-skip" class="secondary">Aktiver Punkt nicht sichtbar</button>
+          <button type="button" id="manual-reset" class="secondary">Aktiven Punkt neu setzen</button>
+          <button type="button" id="manual-close" class="secondary">Schließen</button>
+        </div>
+        <div id="manual-frame-result"></div>
+      </div>
+
+      <div id="manual-summary"></div>
+    </section>
+
     <section class="card" id="assess-card" hidden>
-      <h2>4. Bewertung und Empfehlungen</h2>
+      <h2>5. Bewertung und Empfehlungen</h2>
       <p class="disclaimer">
         Richtwerte aus Studien bzw. Erfahrung, gemessen per Video mit begrenzter Genauigkeit –
         kein Ersatz für ein professionelles Bike-Fitting. Bei Schmerzen bitte eine Fachperson aufsuchen.

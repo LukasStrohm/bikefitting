@@ -1,11 +1,18 @@
 // UI und Ablauf: Video laden, Live-Vorschau, Frame-für-Frame-Analyse, Qualität, Modellvergleich,
-// Bewertung + Empfehlungen
-import { CONFIG, SKELETON_SIDE, POINT_LABELS, EVIDENCE, SIDE_METRICS, TARGETS } from "./config.js";
+// manuelle Korrektur, Bewertung + Empfehlungen
+import {
+  CONFIG, SKELETON_SIDE, POINT_LABELS, EVIDENCE, SIDE_METRICS, TARGETS, MANUAL_LANDMARKS, MANUAL_ANGLES,
+} from "./config.js";
 import { createPoseDetector, SIDES, KEYPOINT_NAMES } from "./pose.js";
-import { analyzeVideo, processAnalysis, measureFrameRate, chooseSampleFps } from "./analysis.js";
+import { analyzeVideo, processAnalysis, measureFrameRate, chooseSampleFps, seekTo } from "./analysis.js";
 import { computeSideMetrics } from "./metrics.js";
 import { createTimeChart } from "./charts.js";
 import { assess } from "./recommend.js";
+import {
+  selectFrames, frameAtTime, pointsAt, frameAngles, markAngles, compareFrame, summarizeComparison,
+  summarizeRepeatability, judgeModels, manualMetricValues, applyManual,
+} from "./manual.js";
+import { createMarkerEditor } from "./marker.js";
 
 const $ = (id) => document.getElementById(id);
 const fileInput = $("side-video-input");
@@ -47,7 +54,11 @@ let mode = "live";        // "live" (Vorschau) | "analyzing" | "analyzed"
 let runs = [];            // alle Analysen dieses Videos (für den Modellvergleich)
 let analysis = null;      // aktuelle (letzte) Analyse: Rohdaten
 let processed = null;     // aktuelle aufbereitete Punkte (nur kameranah)
-let metrics = null;       // Tret-Zyklen, Kniewinkel
+let metrics = null;       // Tret-Zyklen, Kniewinkel (nur Modell)
+let metricsEff = null;    // dieselben Metriken, wo genug Frames markiert sind mit manuellen Werten
+let runViews = [];        // je Modellvariante der letzte Lauf, aufbereitet: [{label, run, p}]
+let manual = null;        // manuelle Korrektur: { frames, marks, source } (gehört zum Video, nicht zum Modell)
+let manualValues = {};    // manuelle Werte je Metrik (manual.js)
 let assessment = null;    // Bewertung + Empfehlungen
 let fitting = null;       // Fitting-Daten (Speichern folgt in Meilenstein 7)
 let cancelRequested = false;
@@ -244,9 +255,14 @@ fileInput.addEventListener("change", async () => {
   resultsEl.hidden = true;
   metricsCard.hidden = true;
   $("assess-card").hidden = true;
+  manualCard.hidden = true;
+  closeEditor();
   mode = "live";
   runs = [];
-  analysis = processed = metrics = assessment = fitting = null;
+  runViews = [];
+  analysis = processed = metrics = metricsEff = assessment = fitting = manual = null;
+  manualValues = {};
+  snapshots.clear();
   // Bildrate messen, sobald das erste Bild da ist (Video spielt dazu kurz stumm)
   videoFrameRate = null;
   frameRatePromise = new Promise((resolve, reject) => {
@@ -308,6 +324,7 @@ async function runAnalysis() {
   modelSelect.disabled = true;
   cancelBtn.hidden = false;
   progressWrap.hidden = false;
+  manualCard.inert = true;         // Standbilder springen im Video – nicht während der Analyse
   setStatus(`Analyse mit ${detector.info.model} läuft – Bild für Bild …`);
 
   try {
@@ -340,6 +357,7 @@ async function runAnalysis() {
     modelSelect.disabled = false;
     cancelBtn.hidden = true;
     progressWrap.hidden = true;
+    manualCard.inert = false;
     setButtonState("ready");
     updateAnalyzeButton();
     video.currentTime = 0;
@@ -388,7 +406,12 @@ function updateProcessing() {
   const inputs = readInputs();
   processed = processAnalysis(analysis, CONFIG, overrides());
   metrics = computeSideMetrics(processed, CONFIG, { crankLengthMm: inputs.crankLengthMm });
-  assessment = assess(metrics, inputs, CONFIG);
+  runViews = computeRunViews();
+  ensureManualSelection();
+  // Manuelle Werte bevorzugen, wo genug Frames markiert sind
+  manualValues = manual ? manualMetricValues(manual.frames, manual.marks, dirNow(), CONFIG.manual.minFrames) : {};
+  metricsEff = applyManual(metrics, manualValues);
+  assessment = assess(metricsEff, inputs, CONFIG);
   fitting = processed.timeScale.pending ? null : buildFitting();
   renderResults();
   drawAnalyzedAt(video.currentTime);
@@ -430,7 +453,8 @@ function renderResults() {
   // Zeitlupenfaktor mehrdeutig und noch nicht gewählt -> deutlich nachfragen, keine Ergebnisse zeigen
   const ts = p.timeScale;
   renderSlowChoice(ts);
-  for (const el of [$("quality"), diagnoseEl, $("comparison"), metricsCard, $("assess-card")]) el.hidden = ts.pending;
+  for (const el of [$("quality"), diagnoseEl, $("comparison"), metricsCard, manualCard, $("assess-card")]) el.hidden = ts.pending;
+  if (ts.pending) closeEditor();
 
   // Während der Rückfrage nur die Hinweise zur Aufnahme (nicht die vom Faktor abhängigen)
   const warnings = ts.pending ? p.warnings : [...p.warnings, ...metrics.warnings];
@@ -487,6 +511,7 @@ function renderResults() {
 
   renderComparison();
   renderMetrics();
+  renderManual();
   renderAssessment();
   if (diagnoseEl.open) renderDiagnose();
 }
@@ -496,7 +521,8 @@ function renderMetrics() {
   const n = metrics.cycles.length;
   const s = metrics.scale;
   const rows = SIDE_METRICS.map((def) => {
-    const v = metrics.values[def.key];
+    const v = metricsEff.values[def.key];
+    const isManual = v.source === "manual";
     const d = def.unit === "mm" ? 0 : 1;
     const fmt = (x) => (x == null ? "–" : `${num(x, d)} ${def.unit}`.replace(" °", "°"));
     const ev = EVIDENCE[def.evidence];
@@ -504,14 +530,18 @@ function renderMetrics() {
     if (def.unit === "mm") {
       note += ` (Kurbellänge ${num(s.crankLengthMm, 1)} mm)`;
     }
+    if (isManual) {
+      note = `<strong>✋ Manuell markiert</strong> (${v.n} Standbilder); Modell: ${fmt(v.model.median)} ` +
+        `(IQR ${fmt(v.model.iqr)}, ${v.model.n} Zyklen). ` + note;
+    }
     // Zielbereich + Bewertung nur für Metriken mit Zielbereich (sonst ⚪ Nur Info)
     const e = assessment.evaluations[def.key];
     const target = e ? `${rangeText(e.range)}${conditionText(def.key)}` : "–";
     const rating = e
       ? `<td class="rating ${e.level}">${RATING_LABEL[e.level]}${e.level === "in" || e.level === "none" ? "" : ` (${signed(e.deviation)})`}</td>`
       : `<td class="rating">–</td>`;
-    return `<tr><td>${def.label}</td><td class="num"><strong>${fmt(v.median)}</strong></td>` +
-      `<td class="num">${fmt(v.iqr)}</td><td class="num">${v.n} / ${n}</td>` +
+    return `<tr><td>${def.label}</td><td class="num"><strong>${isManual ? "✋ " : ""}${fmt(v.median)}</strong></td>` +
+      `<td class="num">${fmt(v.iqr)}</td><td class="num">${isManual ? `${v.n} Frames` : `${v.n} / ${n}`}</td>` +
       `<td class="num">${target}</td>${rating}` +
       `<td class="evidence">${ev.icon} ${ev.label}</td><td class="note">${note}</td></tr>`;
   }).join("");
@@ -581,7 +611,9 @@ function renderAssessment() {
     }
     const unc = `± ${num(u, 0)}°` + (it.mm ? ` (≈ ± ${num(it.mm.uncertaintyMm, 0)} mm Sattelhöhe)` : "");
     const value = e.value == null ? "–"
-      : `${num(e.value, 1)}° (IQR ${num(e.iqr, 1)}°, ${e.n} Zyklen)`;
+      : e.valueSource === "manual"
+        ? `✋ ${num(e.value, 1)}° manuell (IQR ${num(e.iqr, 1)}°, ${e.n} markierte Standbilder; Modell ${deg(e.modelValue)})`
+        : `${num(e.value, 1)}° (IQR ${num(e.iqr, 1)}°, ${e.n} Zyklen)`;
     const rating = RATING_LABEL[e.level] + (e.level === "near" || e.level === "off" ? ` (${signed(e.deviation)})` : "");
     const details = [...it.details, e.note].map((d) => `<li>${d}</li>`).join("");
     return `<li class="rec ${it.status}">
@@ -609,8 +641,9 @@ function buildFitting() {
   const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
   const values = {};
   for (const { key } of SIDE_METRICS) {
-    const v = m.values[key];
-    values[key] = { median: r1(v.median), q1: r1(v.q1), q3: r1(v.q3), iqr: r1(v.iqr), n: v.n };
+    const v = metricsEff.values[key];
+    values[key] = { median: r1(v.median), q1: r1(v.q1), q3: r1(v.q3), iqr: r1(v.iqr), n: v.n, source: v.source ?? "model" };
+    if (v.source === "manual") values[key].model = { median: r1(v.model.median), iqr: r1(v.model.iqr), n: v.model.n };
   }
   const view = {
     bodySide: p.bodySide,
@@ -624,9 +657,10 @@ function buildFitting() {
     scale: { crankLengthMm: m.scale.crankLengthMm, approximate: true },
     quality: { validRate: r1(p.quality.validRate * 100) },
     warnings: [...p.warnings, ...m.warnings].map((w) => w.text),
-    manuallyCorrected: false,
+    manuallyCorrected: metricsEff.manualApplied.length > 0,
+    manual: buildManualRecord(),
     evaluation: Object.fromEntries(Object.values(A.evaluations).map((e) =>
-      [e.key, { value: r1(e.value), range: e.range, level: e.level, deviation: r1(e.deviation) }])),
+      [e.key, { value: r1(e.value), valueSource: e.valueSource, range: e.range, level: e.level, deviation: r1(e.deviation) }])),
     recommendations: A.items.map((it) => ({
       area: it.area, status: it.status, action: it.action,
       mm: it.mm && { totalMm: r1(it.mm.totalMm), stepMm: r1(it.mm.stepMm), uncertaintyMm: r1(it.mm.uncertaintyMm) },
@@ -671,8 +705,9 @@ function renderDiagnose() {
 // Modellvergleich: eine Zeile pro Analyse dieses Videos (gleiche Fahrtrichtung für alle)
 function renderComparison() {
   const rows = runs.map((run) => {
-    const p = processAnalysis(run, CONFIG, overrides());
-    const m = computeSideMetrics(p, CONFIG, { crankLengthMm: assessment.inputs.crankLengthMm });
+    // aufbereitete Fassung wiederverwenden (ältere Läufe derselben Variante neu aufbereiten)
+    const p = runViews.find((v) => v.run === run)?.p ?? processAnalysis(run, CONFIG, overrides());
+    const m = run === analysis ? metrics : computeSideMetrics(p, CONFIG, { crankLengthMm: assessment.inputs.crankLengthMm });
     const k = m.values.kneeFlexionUT;
     const t = run.timing;
     return `<tr><td>${run.model.model}</td><td>${run.model.delegate}</td><td>${num(run.fps, run.fps % 1 ? 2 : 0)}</td>` +
@@ -688,6 +723,458 @@ function renderComparison() {
       <tbody>${rows}</tbody>
     </table>
     <p class="hint">Kleinerer IQR = gleichmäßigere Messung über die Zyklen. Laufzeit gesamt enthält auch das Springen im Video.</p>`;
+}
+
+// --- Manuelle Korrektur und Modellvergleich (Meilenstein 5) -------------------
+const MC = CONFIG.manual;
+const manualCard = $("manual-card");
+const manualEditorEl = $("manual-editor");
+const snapshots = new Map();   // Videozeit -> Standbild (Canvas); nur im Speicher
+const PHASE_LABEL = { UT: "UT (Fuß unten)", OT: "OT (Hüfte am engsten)" };
+const LM_LABEL = Object.fromEntries(MANUAL_LANDMARKS.map((l) => [l.name, l.label]));
+const ANGLE_LABEL = Object.fromEntries(MANUAL_ANGLES.map((d) => [d.key, d.label]));
+let editing = null;            // { frame, mode: "first" | "repeat" | "view" }
+const layerOn = {};            // Ebenen im Ansichtsmodus ein/aus (Standard: an)
+
+$("manual-min-frames").textContent = MC.minFrames;
+$("manual-landmark-help").innerHTML = MANUAL_LANDMARKS
+  .map((l) => `<li><strong>${l.label}</strong> (${POINT_LABELS[l.name]}): ${l.hint}</li>`).join("");
+
+const marker = createMarkerEditor($("manual-canvas"), {
+  landmarks: MANUAL_LANDMARKS, hitRadiusPx: MC.hitRadiusPx, nudgePx: MC.nudgePx, nudgeFastPx: MC.nudgeFastPx,
+  maxZoom: MC.maxZoom, colors: MC.colors, onChange: renderEditorSide,
+});
+
+const dirNow = () => (processed.facing === "left" ? -1 : 1);
+const pxPerMmNow = () => metrics?.scale.pxPerMm ?? null;
+const colorOf = (label) => MC.colors[label] ?? MC.colors.other;
+const px = (x) => (x == null ? "–" : `${num(x, 1)} px`);
+const pxMm = (d) => (d == null ? "–" : `${num(d.px, 1)} px` + (d.mm != null ? ` (${num(d.mm, 0)} mm)` : ""));
+const signedDeg = (x) => (x == null ? "–" : `${x > 0 ? "+" : x < 0 ? "−" : "±"}${num(Math.abs(x), 1)}°`);
+
+// Je Modellvariante der letzte Lauf dieses Videos, aufbereitet mit denselben Auswahlen
+// (Fahrtrichtung, Zeitlupe). Sortiert: full vor heavy.
+function computeRunViews() {
+  const latest = new Map();
+  for (const run of runs) latest.set(run.model.variant ?? run.model.model, run);
+  return [...latest.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([label, run]) => ({ label, run, p: run === analysis ? processed : processAnalysis(run, CONFIG, overrides()) }));
+}
+
+// Frame-Auswahl EINMAL aus dem gerade aktiven Lauf festlegen (danach fest, auch für andere Modelle)
+function ensureManualSelection(force = false) {
+  if (processed.timeScale.pending || !metrics.cycles.length) return;
+  if (manual && !force) return;
+  const m = analysis.model;
+  manual = {
+    frames: selectFrames(processed, metrics, MC.framesPerPhase),
+    marks: {},
+    source: {
+      label: m.variant ?? m.model, model: m.model, delegate: m.delegate, fps: analysis.fps,
+      facing: processed.facing, slowFactor: processed.timeScale.factor, cycles: metrics.cycles.length,
+      selectedAt: new Date().toISOString(),
+    },
+  };
+}
+
+// Punkte eines Modells am festgelegten Frame (gleiche Videozeit; bei anderer Abtastrate der nächste Frame)
+function modelAt(view, f) {
+  const j = frameAtTime(view.run, f.videoTime);
+  return { j, dt: Math.abs((j + 0.5) / view.run.fps - f.videoTime), pts: pointsAt(view.p, j) };
+}
+
+// Mittel aus erster und zweiter Markierung je Punkt (sonst die erste)
+function avgPoints(mark) {
+  const out = {};
+  for (const [name, p] of Object.entries(mark.first)) {
+    const q = mark.repeat?.[name];
+    out[name] = p && q ? { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 } : p;
+  }
+  return out;
+}
+
+// Vergleich aller markierten Frames mit allen Modellen
+function comparisonEntries() {
+  const dir = dirNow(), ppm = pxPerMmNow();
+  return manual.frames.filter((f) => manual.marks[f.id]?.first).map((f) => {
+    const mark = manual.marks[f.id];
+    const A = markAngles(mark, dir);
+    const models = {};
+    for (const v of runViews) models[v.label] = compareFrame(A.combined, avgPoints(mark), modelAt(v, f).pts, dir, ppm);
+    return { frame: f, phase: f.phase, angles: A, models, first: mark.first, repeat: mark.repeat };
+  });
+}
+
+function renderManual() {
+  if (!manual) {
+    manualCard.hidden = processed.timeScale.pending;
+    $("manual-source").textContent = "";
+    $("manual-frames").innerHTML = `<p class="msg warn">Keine ausgewerteten Tret-Zyklen – keine Standbilder zur Auswahl.</p>`;
+    $("manual-summary").innerHTML = "";
+    return;
+  }
+  renderManualSource();
+  renderManualFrames();
+  renderManualSummary();
+  if (editing?.mode === "view") {
+    renderLayerToggles();
+    marker.setLayers(viewLayers(editing.frame));
+    renderFrameResult();
+  }
+}
+
+// Woher stammt die Frame-Auswahl? (+ Hinweise und „neu festlegen“, solange nichts markiert ist)
+function renderManualSource() {
+  const s = manual.source;
+  const hasMarks = Object.values(manual.marks).some((m) => m.first);
+  const a = analysis.model;
+  const active = a.variant ?? a.model;
+  const differs = s.label !== active || s.facing !== processed.facing || s.slowFactor !== processed.timeScale.factor;
+  let html =
+    `Frame-Auswahl aus Lauf: <strong>${s.label}</strong> (${s.model}, ${s.delegate}, ${num(s.fps, s.fps % 1 ? 2 : 0)} Bilder/s, ` +
+    `Fahrt ${FACING_LABEL[s.facing]}, ${s.slowFactor === 1 ? "Echtzeit" : `Zeitlupe ${s.slowFactor}×`}), je Zyklus einmal festgelegt. ` +
+    "Manuell, full und heavy werden auf genau diesen Frames gemessen – auch wenn ein anderes Modell einen anderen Frame als engsten Hüftwinkel hätte.";
+  if (!hasMarks && differs) {
+    html += ` <button type="button" class="secondary small-btn" id="manual-reselect">Auswahl aus aktivem Lauf (${active}) neu festlegen</button>`;
+  }
+  if (s.facing !== processed.facing) {
+    html += `<span class="msg warn" style="display:block">Die Fahrtrichtung wurde seit der Frame-Auswahl geändert. Markierungen gelten für die kameranahe Seite im Bild – bitte prüfen.</span>`;
+  }
+  if (runViews.length < 2) {
+    html += `<span class="msg info" style="display:block">Für den Modellvergleich das Video auch mit dem anderen Modell analysieren
+      (Pose-Modell oben umstellen, dann „${readyLabel}“). Die Markierungen bleiben erhalten.</span>`;
+  }
+  $("manual-source").innerHTML = html;
+  $("manual-reselect")?.addEventListener("click", () => { ensureManualSelection(true); closeEditor(); updateProcessing(); });
+}
+
+// Liste der Standbilder mit Status und Hauptwinkel (manuell gegenüber den Modellen)
+function renderManualFrames() {
+  const dir = dirNow();
+  const head = runViews.map((v) => `<th class="num">${v.label}</th>`).join("");
+  const rows = manual.frames.map((f) => {
+    const mark = manual.marks[f.id];
+    const main = MC.mainAngle[f.phase];
+    const A = mark?.first ? markAngles(mark, dir) : null;
+    const status = !A ? "offen"
+      : A.first[main] == null ? `unvollständig (${ANGLE_LABEL[main]} fehlt)`
+      : mark.repeat ? "✓ 2× markiert" : "✓ markiert";
+    const models = runViews.map((v) => `<td class="num">${deg(frameAngles(modelAt(v, f).pts, dir)[main])}</td>`).join("");
+    const btn = (action, text, cls = "") => `<button type="button" class="${cls}" data-action="${action}" data-id="${f.id}">${text}</button>`;
+    const actions = !A
+      ? btn("first", "Markieren")
+      : btn("view", "Ansehen") + (mark.repeat ? "" : btn("repeat", "Nochmal (blind)", "secondary")) +
+        btn("first", "Neu markieren", "secondary") + btn("delete", "Löschen", "secondary");
+    const current = editing?.frame.id === f.id ? ' aria-current="true"' : "";
+    return `<tr${current}><td>${PHASE_LABEL[f.phase]}</td><td class="num">${f.cycle}</td>` +
+      `<td class="num">${num(f.videoTime, 2)} s</td><td class="left">${status}</td>` +
+      `<td class="num">${ANGLE_LABEL[main]}: <strong>${A ? deg(A.combined[main]) : "–"}</strong></td>${models}` +
+      `<td class="actions">${actions}</td></tr>`;
+  }).join("");
+  $("manual-frames").innerHTML = `
+    <table class="manual-table">
+      <thead><tr><th>Standbild</th><th class="num">Zyklus</th><th class="num">Videozeit</th><th class="left">Markierung</th>
+        <th class="num">manuell</th>${head}<th class="left">Aktion</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <p class="hint small">Winkel je Frame ohne Ausgleich zum genauen UT (der steht in der Frame-Ansicht).
+      Modellwerte = gefilterte Punkte der kameranahen Seite am selben Frame.</p>`;
+}
+
+$("manual-frames").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-action]");
+  if (!b || mode === "analyzing") return;
+  const { action, id } = b.dataset;
+  if (action === "delete") {
+    if (!window.confirm("Markierung dieses Frames löschen (inkl. Wiederholung)?")) return;
+    delete manual.marks[id];
+    if (editing?.frame.id === id) closeEditor();
+    updateProcessing();
+  } else {
+    openFrame(id, action);
+  }
+});
+
+// Standbild aus dem Video holen (genau die Analysezeit des Frames), danach im Speicher
+async function frameImage(t) {
+  if (snapshots.has(t)) return snapshots.get(t);
+  video.pause();
+  await seekTo(video, t);
+  const c = document.createElement("canvas");
+  c.width = video.videoWidth;
+  c.height = video.videoHeight;
+  c.getContext("2d").drawImage(video, 0, 0);
+  snapshots.set(t, c);
+  return c;
+}
+
+const EDIT_TITLE = {
+  first: "Markieren (blind)",
+  repeat: "Zweite Markierung (blind) – die erste ist ausgeblendet",
+  view: "Ansicht: manuell gegenüber den Modellen",
+};
+
+async function openFrame(id, editMode) {
+  const f = manual.frames.find((x) => x.id === id);
+  if (!f) return;
+  editing = { frame: f, mode: editMode };
+  manualEditorEl.hidden = false;
+  $("manual-editor-title").textContent =
+    `${PHASE_LABEL[f.phase]}, Zyklus ${f.cycle}, Videozeit ${num(f.videoTime, 2)} s – ${EDIT_TITLE[editMode]}`;
+  $("manual-editor-hint").textContent = editMode === "view"
+    ? "Nur Ansicht. Ändern: „Neu markieren“ (wieder blind) in der Liste."
+    : "Modellpunkte sind ausgeblendet. Klick setzt den aktiven Punkt; Punkte lassen sich ziehen, Pfeiltasten verschieben um 1 px.";
+  renderManualFrames();
+  const img = await frameImage(f.videoTime);
+  if (editing?.frame !== f || editing.mode !== editMode) return;   // inzwischen anderes geöffnet
+  if (editMode === "view") {
+    renderLayerToggles();
+    marker.open(img, { readOnly: true, layers: viewLayers(f) });
+  } else {
+    $("manual-layer-toggles").innerHTML = "";
+    marker.open(img, {});
+  }
+  for (const id2 of ["manual-done", "manual-skip", "manual-reset"]) $(id2).hidden = editMode === "view";
+  renderFrameResult();
+  manualEditorEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  $("manual-canvas").focus({ preventScroll: true });
+}
+
+function closeEditor() {
+  editing = null;
+  manualEditorEl.hidden = true;
+  $("manual-frame-result").innerHTML = "";
+}
+
+// Ebenen im Ansichtsmodus: Modelle, zweite Markierung, Markierung (oben)
+function viewLayers(f) {
+  const mark = manual.marks[f.id];
+  const ls = [];
+  for (const v of runViews) if (layerOn[v.label] !== false) ls.push({ pts: modelAt(v, f).pts, color: colorOf(v.label) });
+  if (mark?.repeat && layerOn.repeat !== false) ls.push({ pts: mark.repeat, color: MC.colors.repeat });
+  if (mark?.first && layerOn.manual !== false) ls.push({ pts: mark.first, color: MC.colors.manual });
+  return ls;
+}
+
+function renderLayerToggles() {
+  const mark = manual.marks[editing.frame.id];
+  const items = [["manual", "manuell (1. Markierung)", MC.colors.manual]];
+  if (mark?.repeat) items.push(["repeat", "2. Markierung", MC.colors.repeat]);
+  for (const v of runViews) items.push([v.label, v.label, colorOf(v.label)]);
+  const box = $("manual-layer-toggles");
+  box.innerHTML = items.map(([key, label, color]) =>
+    `<label><input type="checkbox" data-layer="${key}" ${layerOn[key] !== false ? "checked" : ""}>` +
+    `<span class="swatch" style="background:${color}"></span>${label}</label>`).join("");
+}
+
+$("manual-layer-toggles").addEventListener("change", (e) => {
+  const key = e.target.dataset.layer;
+  if (!key || !editing) return;
+  layerOn[key] = e.target.checked;
+  marker.setLayers(viewLayers(editing.frame));
+});
+
+// Rechte Spalte: beim Markieren die Landmarken-Liste, sonst Legende
+function renderEditorSide() {
+  const list = $("manual-landmarks");
+  if (!editing) return;
+  const zoom = marker.getZoom();
+  $("manual-zoom").textContent = `${num(zoom, 1)}×`;
+  for (const b of document.querySelectorAll("#manual-editor [data-zoom]")) {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.zoom) === zoom));
+  }
+  if (editing.mode === "view") {
+    list.innerHTML = MANUAL_LANDMARKS.map((l) => `<li><span class="lm-hint"><strong>${l.label}</strong> – ${l.hint}</span></li>`).join("");
+    return;
+  }
+  const pts = marker.getPoints();
+  const active = marker.getActive();
+  list.innerHTML = MANUAL_LANDMARKS.map((l, k) => {
+    const state = !(l.name in pts) ? "offen" : pts[l.name] ? "✓ gesetzt" : "nicht sichtbar";
+    return `<li><button type="button" data-name="${l.name}" ${l.name === active ? 'aria-current="true"' : ""}>` +
+      `${k + 1}. ${l.label}<span class="lm-state">${state}</span><span class="lm-hint">${l.hint}</span></button></li>`;
+  }).join("");
+}
+
+$("manual-landmarks").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-name]");
+  if (b) { marker.setActive(b.dataset.name); $("manual-canvas").focus({ preventScroll: true }); }
+});
+for (const b of document.querySelectorAll("#manual-editor [data-zoom]")) {
+  b.addEventListener("click", () => marker.setZoom(Number(b.dataset.zoom)));
+}
+$("manual-skip").addEventListener("click", () => marker.skipActive());
+$("manual-reset").addEventListener("click", () => marker.resetActive());
+$("manual-close").addEventListener("click", () => { closeEditor(); renderManualFrames(); });
+
+// Markierung übernehmen: offene Punkte zählen als „nicht sichtbar“
+$("manual-done").addEventListener("click", () => {
+  if (!editing || editing.mode === "view") return;
+  const pts = marker.getPoints();
+  const open = MANUAL_LANDMARKS.filter((l) => !(l.name in pts));
+  if (open.length && !window.confirm(
+    `Noch nicht gesetzt: ${open.map((l) => l.label).join(", ")}. Diese als „nicht sichtbar“ speichern?`)) return;
+  const set = Object.fromEntries(MANUAL_LANDMARKS.map((l) => [l.name, pts[l.name] ?? null]));
+  const f = editing.frame;
+  const mark = manual.marks[f.id];
+  if (editing.mode === "first") {
+    manual.marks[f.id] = { first: set, repeat: null, markedAt: new Date().toISOString() };
+  } else {
+    mark.repeat = set;
+  }
+  updateProcessing();          // manuelle Werte, Bewertung und Fitting neu
+  openFrame(f.id, "view");
+});
+
+// Ergebnis eines Frames: Winkel und Punktabstände manuell gegenüber den Modellen
+function renderFrameResult() {
+  const el = $("manual-frame-result");
+  if (!editing || editing.mode !== "view") { el.innerHTML = ""; return; }
+  const f = editing.frame;
+  const entry = comparisonEntries().find((e) => e.frame === f);
+  if (!entry) { el.innerHTML = ""; return; }
+  const A = entry.angles;
+  const ppm = pxPerMmNow();
+  const keys = MANUAL_ANGLES.filter((d) => d.phases.includes(f.phase)).map((d) => d.key);
+  const modelHead = runViews.map((v) => `<th class="num">${v.label}</th><th class="num">Δ ${v.label}</th>`).join("");
+  const angleRows = keys.map((key) => {
+    const rep = A.repeat ? `<td class="num">${deg(A.repeat[key])}</td><td class="num">${signedDeg(A.repeat[key] != null && A.first[key] != null ? A.repeat[key] - A.first[key] : null)}</td>` : "";
+    const models = runViews.map((v) => {
+      const c = entry.models[v.label];
+      return `<td class="num">${deg(c.angles[key])}</td><td class="num">${signedDeg(c.diff[key])}</td>`;
+    }).join("");
+    return `<tr><td>${ANGLE_LABEL[key]}</td><td class="num"><strong>${deg(A.first[key])}</strong></td>${rep}${models}</tr>`;
+  }).join("");
+  const repHead = A.repeat ? `<th class="num">2. Markierung</th><th class="num">Δ 2.−1.</th>` : "";
+  const repDev = A.repeat ? summarizeRepeatability([entry], dirNow(), ppm).points : null;
+  const pointRows = MANUAL_LANDMARKS.map((l) => {
+    const models = runViews.map((v) => `<td class="num">${pxMm(entry.models[v.label].points[l.name])}</td>`).join("");
+    const rep = repDev ? `<td class="num">${pxMm(repDev[l.name]?.n ? repDev[l.name] : null)}</td>` : "";
+    return `<tr><td>${l.label}</td>${models}${rep}</tr>`;
+  }).join("");
+  const notes = [];
+  if (f.phase === "UT") {
+    notes.push(`Ausgleich zum genauen UT (liegt meist zwischen zwei Frames, aus Lauf ${manual.source.label}): ` +
+      `Kniebeugung ${signedDeg(f.offsets.kneeFlexion)}, Fußwinkel ${signedDeg(f.offsets.footAngle)}. ` +
+      "Wird für die Bewertung auf den manuellen Wert addiert; der Vergleich hier ist ohne Ausgleich (beide am selben Frame).");
+  }
+  for (const v of runViews) {
+    const m = modelAt(v, f);
+    if (m.dt > 0.001) notes.push(`${v.label}: andere Abtastrate – nächster Frame, ${num(m.dt * 1000, 0)} ms daneben.`);
+  }
+  if (A.repeat) notes.push("Δ zum Modell = Modell − Mittel beider Markierungen.");
+  el.innerHTML = `
+    <h3>Winkel an diesem Frame</h3>
+    <table class="manual-table">
+      <thead><tr><th>Winkel</th><th class="num">manuell</th>${repHead}${modelHead}</tr></thead>
+      <tbody>${angleRows}</tbody>
+    </table>
+    <h3>Abstand der Punkte zur Markierung</h3>
+    <table class="manual-table">
+      <thead><tr><th>Landmarke</th>${runViews.map((v) => `<th class="num">${v.label}</th>`).join("")}${A.repeat ? '<th class="num">2. Markierung</th>' : ""}</tr></thead>
+      <tbody>${pointRows}</tbody>
+    </table>
+    <p class="hint small">mm über den Maßstab der Kurbellänge (Näherung).${ppm ? "" : " Maßstab fehlt."}</p>
+    ${notes.map((n) => `<p class="hint small">${n}</p>`).join("")}`;
+}
+
+// Zusammenfassung über alle markierten Frames + welche Werte in die Bewertung gehen
+const JUDGE_TEXT = {
+  single: () => "nur ein Modell analysiert",
+  tooFew: () => `zu wenige Frames (mind. ${MC.minFrames} je Modell)`,
+  noRepeat: (j) => `${j.closer} näher (um ${num(j.diff, 1)}°) – Wiederholbarkeit unbekannt: mindestens einen Frame nochmal markieren`,
+  undecided: (j) => `nicht entscheidbar: Unterschied ${num(j.diff, 1)}° ≤ Streuung beim Markieren ${num(j.rep, 1)}°`,
+  closer: (j) => `<strong>${j.closer} näher</strong> (um ${num(j.diff, 1)}°, Streuung beim Markieren ${num(j.rep, 1)}°)`,
+};
+
+function renderManualSummary() {
+  const el = $("manual-summary");
+  const entries = comparisonEntries();
+  const applied = MANUAL_ANGLES.filter((d) => d.metric).map((d) => {
+    const v = manualValues[d.metric];
+    const label = SIDE_METRICS.find((m) => m.key === d.metric).label;
+    return v.applied
+      ? `<li>${label}: <strong>✋ ${deg(v.median)}</strong> manuell (${v.n} Frames, IQR ${deg(v.iqr)}) statt Modell ${deg(metrics.values[d.metric].median)}</li>`
+      : `<li>${label}: Modellwert – ${v.n} von ${MC.minFrames} nötigen Frames markiert</li>`;
+  }).join("");
+  if (!entries.length) {
+    el.innerHTML = `<h3>In der Bewertung</h3><ul class="small">${applied}</ul>`;
+    return;
+  }
+  const labels = runViews.map((v) => v.label);
+  const dir = dirNow(), ppm = pxPerMmNow();
+  const S = summarizeComparison(entries, labels);
+  const R = summarizeRepeatability(entries, dir, ppm);
+  const head = labels.map((l) => `<th class="num">${l}: Abw. Median</th><th class="num">${l}: Median |Δ|</th>`).join("");
+  const angleRows = MANUAL_ANGLES.map((d) => {
+    const cells = labels.map((l) => {
+      const s = S.angles[d.key][l];
+      return `<td class="num">${signedDeg(s.bias)}</td><td class="num">${s.n ? `${deg(s.mad)} (n=${s.n})` : "–"}</td>`;
+    }).join("");
+    const r = R.angles[d.key];
+    const j = judgeModels(S, R, d.key, labels, MC.minFrames);
+    return `<tr><td>${d.label} <span class="hint">(${d.phases.join("/")})</span></td>${cells}` +
+      `<td class="num">${r.n ? `${deg(r.mad)} (n=${r.n})` : "–"}</td><td class="left">${JUDGE_TEXT[j.status](j)}</td></tr>`;
+  }).join("");
+  const pointRows = MANUAL_LANDMARKS.map((l) => {
+    const cells = labels.map((lb) => `<td class="num">${S.points[l.name]?.[lb]?.n ? pxMm(S.points[l.name][lb]) : "–"}</td>`).join("");
+    const r = R.points[l.name];
+    return `<tr><td>${l.label}</td>${cells}<td class="num">${r?.n ? pxMm(r) : "–"}</td></tr>`;
+  }).join("");
+  el.innerHTML = `
+    <h3>Modellvergleich über alle markierten Frames</h3>
+    <p class="status">Frame-Auswahl aus Lauf <strong>${manual.source.label}</strong> · ${entries.length} Frames markiert,
+      davon ${R.frames} zweimal (Wiederholbarkeit).</p>
+    <table class="manual-table">
+      <thead><tr><th>Winkel (Standbilder)</th>${head}<th class="num">Wiederholbarkeit Median |Δ|</th><th class="left">Einschätzung</th></tr></thead>
+      <tbody>${angleRows}</tbody>
+    </table>
+    <p class="hint small">Abw. Median = Median von (Modell − manuell), mit Vorzeichen: zeigt eine systematische Verschiebung
+      (z. B. +4° = Modell misst größer). Median |Δ| = typische Abweichung. Wiederholbarkeit = Abweichung zwischen zwei blinden
+      Markierungen desselben Frames. Ist der Unterschied der Modelle nicht größer, lässt sich nicht sagen, welches näher liegt.</p>
+    <table class="manual-table">
+      <thead><tr><th>Landmarke: Median Abstand</th>${labels.map((l) => `<th class="num">${l}</th>`).join("")}<th class="num">Wiederholbarkeit</th></tr></thead>
+      <tbody>${pointRows}</tbody>
+    </table>
+    <h3>In der Bewertung</h3>
+    <ul class="small">${applied}</ul>`;
+}
+
+// Für das Fitting-Objekt: Frames mit Punkten, Winkeln und Vergleich (keine Bilder)
+function buildManualRecord() {
+  if (!manual) return null;
+  const round = (o, d = 1) => (typeof o === "number" ? Math.round(o * 10 ** d) / 10 ** d
+    : Array.isArray(o) ? o.map((x) => round(x, d))
+    : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, round(v, d)])) : o);
+  const entries = comparisonEntries();
+  const labels = runViews.map((v) => v.label);
+  const dir = dirNow(), ppm = pxPerMmNow();
+  const frames = manual.frames.map((f) => {
+    const e = entries.find((x) => x.frame === f);
+    const base = { id: f.id, phase: f.phase, cycle: f.cycle, frame: f.frame, videoTime: round(f.videoTime, 3), offsets: round(f.offsets) };
+    if (!e) return { ...base, marked: false };
+    return {
+      ...base, marked: true,
+      points: round(e.first), repeat: round(e.repeat), angles: round(e.angles.combined),
+      models: Object.fromEntries(runViews.map((v) => {
+        const c = e.models[v.label];
+        return [v.label, {
+          frame: modelAt(v, f).j, angles: round(c.angles), diff: round(c.diff),
+          deviationPx: round(Object.fromEntries(Object.entries(c.points).map(([k, d]) => [k, d?.px ?? null]))),
+        }];
+      })),
+    };
+  });
+  return {
+    selection: { ...manual.source, framesPerPhase: MC.framesPerPhase, minFrames: MC.minFrames },
+    frames,
+    summary: entries.length ? round(summarizeComparison(entries, labels)) : null,
+    repeatability: entries.length ? round(summarizeRepeatability(entries, dir, ppm)) : null,
+    values: round(Object.fromEntries(Object.entries(manualValues).map(([k, v]) =>
+      [k, { median: v.median, iqr: v.iqr, n: v.n, applied: v.applied }]))),
+    applied: metricsEff.manualApplied,
+  };
 }
 
 function cameraText(cam) {

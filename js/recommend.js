@@ -55,6 +55,8 @@ export function assess(metrics, inputs, config) {
     evaluations[key] = {
       key, label: def.label, unit: def.unit, evidence: def.evidence,
       value: v.median, iqr: v.iqr, n: v.n,
+      // "manual" = aus manuell markierten Standbildern (n = Frames), sonst Modell (n = Zyklen)
+      valueSource: v.source ?? "model", modelValue: v.model?.median ?? null,
       range, source: TARGETS[key].source, note: TARGETS[key].note,
       uncertainty: cfg.uncertaintyDeg,
       ...rate(v.median, range, cfg.uncertaintyDeg),

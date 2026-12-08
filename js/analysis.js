@@ -10,8 +10,8 @@ import {
 } from "./filter.js";
 import { estimateTempo } from "./metrics.js";
 
-// Zu Zeitpunkt t springen und warten, bis das Bild bereitsteht
-function seekTo(video, t) {
+// Zu Zeitpunkt t springen und warten, bis das Bild bereitsteht (auch für die Standbilder in M5)
+export function seekTo(video, t) {
   return new Promise((resolve) => {
     const done = () => { clearTimeout(timer); video.removeEventListener("seeked", done); resolve(); };
     const timer = setTimeout(done, 3000); // Sicherheitsnetz, falls "seeked" ausbleibt

@@ -130,6 +130,19 @@ export const CONFIG = {
     maxLostRate: 0.2,        // Anteil Frames, in denen der Hintergrund nicht wiedergefunden wird
   },
 
+  // Manuelle Korrektur an UT-/OT-Standbildern (Meilenstein 5)
+  manual: {
+    framesPerPhase: 4,       // so viele UT- und OT-Standbilder, gleichmäßig über die Zyklen verteilt
+    minFrames: 3,            // ab so vielen markierten Frames gilt je Metrik der manuelle Wert
+    // Hauptwinkel je Standbild: ohne dessen Punkte zählt der Frame dafür nicht
+    mainAngle: { UT: "kneeFlexion", OT: "hipAngle" },
+    maxZoom: 8,
+    hitRadiusPx: 14,         // so nah (Bildschirm-px) muss man einen Punkt treffen, um ihn zu ziehen
+    nudgePx: 1,              // Pfeiltaste verschiebt um so viele Bild-px (mit Umschalt: nudgeFastPx)
+    nudgeFastPx: 5,
+    colors: { manual: "#ffffff", repeat: "#00d0c0", full: "#4c8dff", heavy: "#d36bff", other: "#ffb000" },
+  },
+
   overlay: {
     // Punkte mit geringerer confidence werden (in der Rohansicht) nicht gezeichnet
     minConfidence: 0.5,
@@ -213,6 +226,32 @@ export const POINT_LABELS = {
   hip: "Hüfte", knee: "Knie", ankle: "Knöchel", heel: "Ferse", toe: "Fußspitze",
   shoulder: "Schulter", elbow: "Ellbogen", wrist: "Handgelenk",
 };
+
+// Manuelle Markierung: Reihenfolge beim Setzen und anatomische Landmarke je Punkt
+// (Bike-Fitting-Konvention: Hautmarker, nicht Gelenkzentren)
+export const MANUAL_LANDMARKS = [
+  { name: "hip", label: "Trochanter major", hint: "Knochenvorsprung seitlich an der Hüfte, unterhalb des Beckenkamms" },
+  { name: "knee", label: "Kniegelenk lateral", hint: "seitlicher Gelenkspalt zwischen Oberschenkel und Schienbein (Epicondylus lateralis)" },
+  { name: "ankle", label: "Malleolus lateralis", hint: "Außenknöchel" },
+  { name: "heel", label: "Ferse", hint: "hinterster Punkt der Ferse bzw. des Schuhs" },
+  { name: "toe", label: "Fußspitze", hint: "vorderster Punkt von Fuß bzw. Schuh" },
+  { name: "shoulder", label: "Schulter", hint: "Schulterhöhe (Acromion), seitlich oben an der Schulter" },
+  { name: "elbow", label: "Ellbogen", hint: "Außenseite des Ellbogens (Epicondylus lateralis humeri)" },
+  { name: "wrist", label: "Handgelenk", hint: "Mitte des Handgelenks (Processus styloideus)" },
+];
+
+// Winkel, die an einem markierten Standbild berechnet werden.
+// metric = Metrik in SIDE_METRICS, für die der Wert gilt; phases = an welchen Standbildern
+// (UT = Fuß unten, OT = Hüfte am engsten). Rechenvorschrift: manual.js (gleich wie metrics.js)
+export const MANUAL_ANGLES = [
+  { key: "kneeFlexion", label: "Kniebeugung", points: ["hip", "knee", "ankle"], metric: "kneeFlexionUT", phases: ["UT"] },
+  { key: "hipAngle", label: "Hüftwinkel", points: ["shoulder", "hip", "knee"], metric: "hipAngleOT", phases: ["OT"] },
+  { key: "backAngle", label: "Rückenwinkel", points: ["hip", "shoulder"], metric: "backAngle", phases: ["UT", "OT"] },
+  { key: "shoulderAngle", label: "Schulterwinkel", points: ["hip", "shoulder", "elbow"], metric: "shoulderAngle", phases: ["UT", "OT"] },
+  { key: "elbowAngle", label: "Ellbogenwinkel", points: ["shoulder", "elbow", "wrist"], metric: "elbowAngle", phases: ["UT", "OT"] },
+  { key: "ankleAngle", label: "Sprunggelenk", points: ["knee", "ankle", "toe"], metric: null, phases: ["UT", "OT"] },
+  { key: "footAngle", label: "Fußwinkel", points: ["heel", "toe"], metric: "footAngleUT", phases: ["UT"] },
+];
 
 // Skelett-Verbindungen – nur über NAMEN, nie über Modell-Indizes
 export const SKELETON_SIDE = [

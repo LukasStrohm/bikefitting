@@ -47,6 +47,8 @@ js/filter.js         Signalverarbeitung (Ausreißer, Lücken, Butterworth-Glätt
 js/camera.js         Erkennung von Kamerabewegung
 js/metrics.js        Winkel, Umdrehungen/Tempo, Tret-Zyklen, Metriken
 js/charts.js         Diagramme (Canvas), z. B. Diagnose Knöchel-Bahn
+js/manual.js         Manuelle Korrektur: Standbilder wählen, Winkel, Vergleich manuell vs. Modelle, Wiederholbarkeit (reine Rechnung)
+js/marker.js         Standbild-Editor (Zoom, Verschieben, Punkte setzen/ziehen, Pfeiltasten)
 js/recommend.js      Bewertung + Empfehlungen mit Evidenz-Label
 js/storage.js        Speichern, Historie, Export/Import
 js/config.js         ALLE Zielbereiche, Quellen, Labels, Schwellen (zentral)
@@ -88,7 +90,7 @@ tests/synthetic.html Synthetischer Test der Pipeline (Live Server öffnen, grün
 - **Modell in der UI umschaltbar** (full/heavy); pro Analyse Laufzeit, ms/Frame, brauchbare Frames, Zyklen und Kniebeugung UT (Median + IQR) in einer Vergleichstabelle.
 - Werte immer als **Median über alle erkannten Tret-Zyklen**, dazu Streuung (IQR) anzeigen.
 - Tret-Zyklen: unterer Totpunkt (UT) = Fuß am tiefsten, oberer Totpunkt (OT) = am höchsten, 3 Uhr = Fuß am weitesten vorne.
-- **Manuelle Korrektur:** Am Standbild des UT (und OT) kann man die Punkte per Drag & Drop auf die anatomischen Landmarken ziehen (Trochanter major, Kniegelenk lateral, Malleolus lateralis). Korrigierte Werte werden bevorzugt und gekennzeichnet. Hintergrund: Pose-Modelle setzen Gelenkzentren anders als Bike-Fitter.
+- **Manuelle Korrektur:** An mehreren UT- und OT-Standbildern setzt man die Punkte selbst auf die anatomischen Landmarken (Trochanter major, Kniegelenk lateral, Malleolus lateralis, Schulter, Ellbogen, Handgelenk, Ferse, Fußspitze) – blind per Klick, dann Drag & Drop. Ab `manual.minFrames` markierten Frames je Metrik werden die manuellen Werte bevorzugt und mit ✋ gekennzeichnet. Hintergrund: Pose-Modelle setzen Gelenkzentren anders als Bike-Fitter. Details siehe „Meilenstein 5“ unten.
 - Maßstab (Pixel → mm): Durchmesser der Knöchel-Bahn ≈ 2 × Kurbellänge. Als Näherung kennzeichnen.
 
 ## Metriken, Zielbereiche, Evidenz (Werte in config.js)
@@ -121,7 +123,7 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 
 ## Speichern & Vergleich
 - Pro Fitting: Datum, Profil (z. B. „Lukas“, „Papa“), Rad, Ziel, Intensität, Kurbellänge, Modell + Version, alle Metriken (Median + IQR), manuell korriert ja/nein, Empfehlungen, umgesetzte Änderungen (Freitext). **Keine Videos speichern.**
-- Seitenvideos je Körperseite: `sideViews: { left: {...} | null, right: {...} | null }` – Schlüssel = `bodySide` (kameranahe Körperseite, aus Fahrtrichtung), je Eintrag Metriken, Qualität, Warnungen, manuell korrigiert ja/nein. Mindestens ein Eintrag; Beinvergleich nur, wenn beide vorhanden.
+- Seitenvideos je Körperseite: `sideViews: { left: {...} | null, right: {...} | null }` – Schlüssel = `bodySide` (kameranahe Körperseite, aus Fahrtrichtung), je Eintrag Metriken, Qualität, Warnungen, manuell korrigiert ja/nein, manuelle Punkte + Modellvergleich (`manual`, siehe Meilenstein 5). Mindestens ein Eintrag; Beinvergleich nur, wenn beide vorhanden.
 - Verlauf vergleicht **gleiche Körperseite** mit gleicher Körperseite.
 - Verlauf vergleicht nur Fittings mit **gleichem Pose-Modell** (`model.model`, z. B. full vs. heavy, und Backend). Bei unterschiedlichem Modell: deutlicher Hinweis (gelb), dass Differenzen auch vom Modell kommen können (full/heavy unterscheiden sich systematisch um ca. 3°, siehe „Modellunterschied“); Differenzen dann nicht farbig als Veränderung werten.
 - Je Seitenvideo zusätzlich die Zeitbasis: `timeScale: { factor, source: "auto" | "manual" }` (Zeitlupenfaktor, 1 = Echtzeit) und die Abtastrate: `sampling: { fps, source: "detected" | "manual" | "default", nativeFps }`.
@@ -138,8 +140,22 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 7. Profile, Speichern, Verlauf (nur gleiches Modell vergleichen, sonst deutlicher Hinweis), Export/Import, Aufnahme-Anleitung, GitHub Pages
 8. Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich
 
-## Stand & Erkenntnisse (nach Meilenstein 4)
-**Erledigt:** Meilenstein 1–4.
+## Stand & Erkenntnisse (nach Meilenstein 5)
+**Erledigt:** Meilenstein 1–5.
+
+**Meilenstein 5 – Manuelle Korrektur und Modellvergleich (`js/manual.js`, `js/marker.js`, Karte „4. Manuelle Korrektur und Modellvergleich“; Bewertung ist jetzt Karte 5):**
+- Hinweis in UI und hier, wörtlich: „Näher an der manuellen Markierung“ heißt **näher an der Bike-Fitting-Konvention** (Trochanter, lateraler Gelenkspalt, Malleolus), nicht automatisch „wahrer“. Die Zielbereiche (Millour u. a.) wurden mit genau diesen Hautmarkern gemessen. Deshalb ist die manuelle Markierung die richtige Bezugsgröße für die Bewertung.
+- **Frame-Auswahl:** `manual.framesPerPhase` (4) Zyklen gleichmäßig über die ausgewerteten Zyklen (`floor((k+0,5)·N/n)`), je Zyklus ein UT-Frame (Knöchel am tiefsten, `c.ut`) und ein OT-Frame = **Frame mit dem engsten Hüftwinkel** (wie die Metrik „Hüftwinkel am OT“, nicht Fuß ganz oben). Die Auswahl wird **einmal pro Video aus dem gerade aktiven Lauf** festgelegt und bleibt fest; manuell, full und heavy werden auf genau diesen Frames gemessen, auch wenn ein anderes Modell einen anderen Frame als engsten hätte. Die Herkunft (Lauf, Modell, Hardware, Abtastrate, Fahrtrichtung, Zeitlupe) wird angezeigt und gespeichert. „Neu festlegen“ nur, solange nichts markiert ist.
+- Gleicher Frame = gleiche Videozeit `(i+0,5)/fps`; bei anderer Abtastrate eines Laufs der nächste Frame (Abstand wird angezeigt). Verglichen werden die **gefilterten** kameranahen Punkte (das, was in die Metriken eingeht). Manuelle Markierungen gehören zum Video (nicht zum Modell) und bleiben bei einer neuen Analyse erhalten; ein neues Video löscht sie.
+- **Blind markieren:** Modellpunkte (und bei der Wiederholung die erste Markierung) sind bis „Fertig“ ausgeblendet, Punkte starten NICHT an der Modellposition – sonst übernimmt man die Modellpunkte und die Markierung liegt künstlich nah an dem Modell, das die Startpunkte geliefert hat. Ändern einer Markierung nur über „Neu markieren“ (wieder blind). Ansicht danach: Ebenen manuell/2. Markierung/full/heavy ein- und ausblendbar.
+- Editor: Klick setzt aktiven Punkt und springt zum nächsten offenen, Ziehen am Punkt verschiebt ihn, Ziehen daneben verschiebt das Bild, Mausrad/+/− Zoom (1–8×), Pfeiltasten 1 px (Umschalt 5 px), „nicht sichtbar“ möglich. Standbild wird einmal aus dem Video kopiert (Canvas, nur im Speicher).
+- **Winkel am Frame** (`MANUAL_ANGLES` in config.js, Rechenvorschrift identisch zu metrics.js): Kniebeugung (UT), Hüftwinkel (OT), Rücken/Schulter/Ellbogen/Sprunggelenk (UT+OT), Fußwinkel (UT).
+- **Ausgleich zum genauen UT:** Der UT liegt meist zwischen zwei Frames (metrics.js interpoliert). Bei der Auswahl wird je UT-Frame `offsets` = Modellwert interpoliert − Modellwert am Frame gespeichert (aus dem Lauf der Auswahl) und für die Bewertung auf den manuellen Wert addiert. Der Vergleich manuell vs. Modell läuft ohne Ausgleich (beide am selben Frame). Synthetisch: wahre Geometrie am Frame markiert → 36,9° mit Ausgleich, 39,1° ohne, wahr 36,3° (Rest = Fehler der Modell-Interpolation selbst).
+- **Manuelle Werte in der Bewertung:** je Metrik Median über die markierten Frames (Mittel aus 1. und 2. Markierung) + Ausgleich; gilt ab `manual.minFrames` (3) Frames (`applyManual`, Modellwert bleibt unter `values[key].model`). Kennzeichnung ✋ in Metrik-Tabelle und Bewertung (Modellwert daneben). `assess` liefert je Bewertung `valueSource: "manual" | "model"` (nicht `source` – das ist die Literaturquelle!). Messunsicherheit bleibt ±5°. Die mm-Berechnung der Sattelhöhe nutzt weiter die Segmentlängen des Modells.
+- **Vergleich je Frame:** Winkel manuell vs. full vs. heavy (Δ = Modell − manuell) und Abstand je Punkt in px und mm (Maßstab Kurbellänge, Näherung). **Zusammenfassung:** je Winkel und Modell Median mit Vorzeichen (systematische Verschiebung) und Median |Δ|, Wiederholbarkeit (Median |Δ| zwischen zwei blinden Markierungen desselben Frames) und Einschätzung: „X näher“ nur, wenn der Unterschied der Modelle größer ist als die Wiederholbarkeit, sonst „nicht entscheidbar“; ohne Wiederholung „Wiederholbarkeit unbekannt“.
+- **Fitting:** `sideViews[side].manual = { selection, frames: [{id, phase, cycle, frame, videoTime, offsets, marked, points, repeat, angles, models: {full|heavy: {frame, angles, diff, deviationPx}}}], summary, repeatability, values, applied }`, `manuallyCorrected` = mindestens eine Metrik manuell, je Metrik `source`. Nur Koordinaten, keine Bilder.
+- Tests M1–M7 in `tests/synthetic.html` (`mkPts` = Punkte mit bekannten Richtungen → exakt bekannte Winkel, Toleranz 1e-9, auch gespiegelt). UI-Smoke-Test (App lädt, Editor mit Pointer-Events) lag nur im Scratchpad.
+- **Offen:** Am echten Video markieren (Lukas, Kurbel 170 mm: normal-full 39,2°, normal-heavy 44,3°, slomo-full 40,8°, slomo-heavy 44,2° Kniebeugung UT; Hüftwinkel OT normal-full 69,8° als Ausreißer) und klären, welches Modell näher an der Konvention liegt.
 
 **Meilenstein 4 – Bewertung und Empfehlungen (`js/recommend.js`, Karte „4. Bewertung und Empfehlungen“):**
 - Eingaben in Karte 1 (`CONFIG.inputs`): Kurbellänge (Standard `metrics.crankLengthDefaultMm` 172,5, erlaubt 150–185; ungültig → Hinweis, letzter gültiger Wert bleibt), Ziel (`sport`/`comfort`), Intensität (`easy`/`brisk`). **Auch nach der Analyse änderbar**, alles rechnet sofort neu (keine neue Bildanalyse).

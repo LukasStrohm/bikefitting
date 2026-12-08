@@ -34,6 +34,10 @@ import { CONFIG, SIDE_METRICS } from "../js/config.js";
 import { processAnalysis, frameRateFromTimes, chooseSampleFps, suggestSlowFactor } from "../js/analysis.js";
 import { computeSideMetrics } from "../js/metrics.js";
 import { assess } from "../js/recommend.js";
+import {
+  frameAngles, selectFrames, frameAtTime, compareFrame, summarizeComparison, summarizeRepeatability,
+  judgeModels, manualMetricValues, applyManual,
+} from "../js/manual.js";
 
 // ---------------------------------------------------------------------------
 // Künstliche Daten
@@ -507,6 +511,149 @@ try {
   const s13 = item(L13.A, "saddleHeight");
   check("Körperseite / Aktion", `right, ${s2.action}`, `${L13.p.bodySide}, ${s13.action}`, L13.p.bodySide === "right" && s13.action === s2.action);
   check("Gesamtänderung gleich wie L2", mmText(s2.mm.totalMm), mmText(s13.mm?.totalMm), near(s13.mm?.totalMm, s2.mm.totalMm, 0.05));
+
+  // -------------------------------------------------------------------------
+  // Manuelle Korrektur (Meilenstein 5)
+  // Punkte mit bekannter Lage: Richtungen als Bildwinkel gewählt, daraus ergeben sich die Winkel exakt.
+  // -------------------------------------------------------------------------
+  // Erwartung aus den gewählten Richtungen: Hüfte->Knie 120°, Hüfte->Schulter 215° -> Hüftwinkel 95°;
+  // Knöchel->Knie 260°, Fuß 155° -> Sprunggelenk 105°, Fußspitze 25° unter der Waagerechten
+  const EXACT = { knee: 140, hip: 95, back: 35, shoulder: 95, elbow: 160, ankle: 105, foot: 25 };
+  // Fahrt nach links (dir = −1); mirror: gespiegelt, Fahrt nach rechts (dir = +1).
+  // kneeAngle: Winkel am Knie (Kniebeugung = 180 − kneeAngle); shift: {name: {dx, dy}} nachträglich verschieben
+  function mkPts({ kneeAngle = EXACT.knee, mirror = false, shift = {} } = {}) {
+    const hip = { x: 800, y: 300 };
+    const knee = polar(hip, 120, 300);                             // Knie vorne unten (Fahrt nach links)
+    const ankle = polar(knee, (300 + kneeAngle) % 360, 280);       // Knie->Hüfte = 300°
+    const shoulder = polar(hip, 180 + EXACT.back, 320);            // Rücken 35° über der Waagerechten, vorne
+    const elbow = polar(shoulder, EXACT.back + EXACT.shoulder, 260);  // Schulter->Hüfte = 35°
+    const wrist = polar(elbow, EXACT.back + EXACT.shoulder + 180 - EXACT.elbow, 250);
+    const footDir = dirOf(ankle, knee) - EXACT.ankle;              // Sprunggelenk 105°
+    const pts = { hip, knee, ankle, shoulder, elbow, wrist, toe: polar(ankle, footDir, 150), heel: polar(ankle, footDir + 180, 60) };
+    for (const [n, s] of Object.entries(shift)) pts[n] = { x: pts[n].x + s.dx, y: pts[n].y + s.dy };
+    if (mirror) for (const n of Object.keys(pts)) pts[n] = { x: SCENE_W - pts[n].x, y: pts[n].y };
+    return pts;
+  }
+  const exp = (key) => ({ kneeFlexion: 180 - EXACT.knee, hipAngle: EXACT.hip, backAngle: EXACT.back,
+    shoulderAngle: EXACT.shoulder, elbowAngle: EXACT.elbow, ankleAngle: EXACT.ankle, footAngle: EXACT.foot })[key];
+  const f6 = (x) => (x == null ? "–" : x.toFixed(6));
+
+  section("M1: Manuell gesetzte Punkte mit bekannter Lage → exakt die erwarteten Winkel");
+  const angL = frameAngles(mkPts(), -1);
+  const angR = frameAngles(mkPts({ mirror: true }), 1);
+  for (const key of Object.keys(angL)) {
+    check(`${key} (Fahrt nach links)`, f6(exp(key)), f6(angL[key]), near(angL[key], exp(key), 1e-9));
+    check(`${key} gespiegelt (Fahrt nach rechts)`, f6(exp(key)), f6(angR[key]), near(angR[key], exp(key), 1e-9));
+  }
+  const angK = frameAngles(mkPts({ kneeAngle: 130 }), -1);
+  check("Kniebeugung bei Kniewinkel 130°", "50.000000", f6(angK.kneeFlexion), near(angK.kneeFlexion, 50, 1e-9));
+  const partial = { ...mkPts(), knee: null };
+  const angP = frameAngles(partial, -1);
+  check("Knie nicht sichtbar → Kniebeugung/Hüftwinkel nicht berechenbar, Rücken schon", "null, null, 35",
+    `${angP.kneeFlexion}, ${angP.hipAngle}, ${f1(angP.backAngle)}`, angP.kneeFlexion === null && angP.hipAngle === null && near(angP.backAngle, 35, 1e-9));
+
+  section("M2: Auswahl der Standbilder (4 UT + 4 OT aus dem aktiven Lauf)");
+  const sel = selectFrames(L1.p, L1.m, CONFIG.manual.framesPerPhase);
+  const N1 = L1.m.cycles.length;
+  const expCycles = [0, 1, 2, 3].map((k) => Math.floor(((k + 0.5) * N1) / 4) + 1).join(", ");
+  const utSel = sel.filter((f) => f.phase === "UT"), otSel = sel.filter((f) => f.phase === "OT");
+  check("Anzahl UT / OT", "4 / 4", `${utSel.length} / ${otSel.length}`, utSel.length === 4 && otSel.length === 4);
+  check("Zyklen gleichmäßig verteilt", expCycles, utSel.map((f) => f.cycle).join(", "), utSel.map((f) => f.cycle).join(", ") === expCycles);
+  check("UT-Frame = Knöchel am tiefsten (c.ut)", "ja", utSel.every((f) => f.frame === L1.m.cycles[f.cycle - 1].ut) ? "ja" : "nein",
+    utSel.every((f) => f.frame === L1.m.cycles[f.cycle - 1].ut));
+  const otHip = otSel.map((f) => angle3(geom(phaseAt(f.frame, FPS, (t) => t, RPM)).shoulder, geom.hip, geom(phaseAt(f.frame, FPS, (t) => t, RPM)).knee));
+  check("OT-Frame = engster Hüftwinkel (wahre Geometrie am Frame nahe am Minimum)", `${f1(HIP_MIN)} + max. 1°`,
+    otHip.map(f1).join(", "), otHip.every((h) => h >= HIP_MIN - 1e-3 && h - HIP_MIN <= 1));
+  check("Frames liegen im Zyklus", "ja", sel.every((f) => { const c = L1.m.cycles[f.cycle - 1]; return f.frame >= c.start && f.frame < c.end; }) ? "ja" : "nein",
+    sel.every((f) => { const c = L1.m.cycles[f.cycle - 1]; return f.frame >= c.start && f.frame < c.end; }));
+  check("Videozeit = Analysezeit des Frames", "(i + 0,5) / fps", sel.every((f) => near(f.videoTime, (f.frame + 0.5) / FPS, 1e-12)) ? "ja" : "nein",
+    sel.every((f) => near(f.videoTime, (f.frame + 0.5) / FPS, 1e-12)));
+  const run60 = { raw: new Array(1200), fps: 60 };
+  check("Frame eines Laufs mit 60 Bildern/s zur selben Zeit", "2 × 17 + 1 = 35 (nächster)", frameAtTime(run60, (17 + 0.5) / 30),
+    [34, 35].includes(frameAtTime(run60, (17 + 0.5) / 30)));
+
+  section("M3: Vergleich Modell gegen Markierung (bekannte Verschiebung)");
+  const manPts = mkPts();
+  const manAng = frameAngles(manPts, -1);
+  const modPts = mkPts({ shift: { knee: { dx: 3, dy: 4 } } });
+  const cmp = compareFrame(manAng, manPts, modPts, -1, 2);   // Maßstab 2 px/mm
+  check("Abstand Knie", "5 px / 2,5 mm", `${f2(cmp.points.knee.px)} px / ${f2(cmp.points.knee.mm)} mm`, near(cmp.points.knee.px, 5, 1e-9) && near(cmp.points.knee.mm, 2.5, 1e-9));
+  check("Andere Punkte", "0 px", f6(cmp.points.hip.px), cmp.points.hip.px === 0 && cmp.points.ankle.px === 0);
+  const expKneeDiff = (180 - angle3(modPts.hip, modPts.knee, modPts.ankle)) - (180 - EXACT.knee);
+  check("Δ Kniebeugung (Modell − manuell)", f6(expKneeDiff), f6(cmp.diff.kneeFlexion), near(cmp.diff.kneeFlexion, expKneeDiff, 1e-9));
+  check("Δ Rücken unverändert", "0", f6(cmp.diff.backAngle), near(cmp.diff.backAngle, 0, 1e-9));
+
+  section("M4: Wiederholbarkeit (zweimal denselben Frame markiert)");
+  const rep = mkPts({ shift: { knee: { dx: 0, dy: 2 } } });
+  const R4 = summarizeRepeatability([{ phase: "UT", first: manPts, repeat: rep }], -1, 2);
+  const expRepDiff = Math.abs((180 - angle3(rep.hip, rep.knee, rep.ankle)) - (180 - EXACT.knee));
+  check("Abstand Knie zwischen beiden Markierungen", "2 px", f2(R4.points.knee.px), near(R4.points.knee.px, 2, 1e-9));
+  check("Abweichung Kniebeugung", f6(expRepDiff), f6(R4.angles.kneeFlexion.mad), near(R4.angles.kneeFlexion.mad, expRepDiff, 1e-9));
+  check("Hüftwinkel nur am OT → hier nicht gezählt", 0, R4.angles.hipAngle.n, R4.angles.hipAngle.n === 0);
+
+  section("M5: Modell näher oder nicht entscheidbar (Vergleich mit der Wiederholbarkeit)");
+  // Modell A trifft genau, Modell B misst die Kniebeugung um 4° größer
+  const ptsB = mkPts({ kneeAngle: EXACT.knee - 4 });
+  const entries5 = [0, 1, 2].map(() => ({
+    phase: "UT", first: manPts, repeat: mkPts({ shift: { knee: { dx: 0, dy: 1 } } }),
+    models: { A: compareFrame(manAng, manPts, manPts, -1, 2), B: compareFrame(manAng, manPts, ptsB, -1, 2) },
+  }));
+  const S5 = summarizeComparison(entries5, ["A", "B"]);
+  check("Systematische Abweichung B", "+4.000000", f6(S5.angles.kneeFlexion.B.bias), near(S5.angles.kneeFlexion.B.bias, 4, 1e-9));
+  const R5 = summarizeRepeatability(entries5, -1, 2);
+  const j5 = judgeModels(S5, R5, "kneeFlexion", ["A", "B"], CONFIG.manual.minFrames);
+  check("Unterschied 4° > Streuung beim Markieren → A näher", "closer: A", `${j5.status}: ${j5.closer} (Streuung ${f2(j5.rep)}°)`, j5.status === "closer" && j5.closer === "A");
+  const entries5b = entries5.map((e) => ({ ...e, repeat: mkPts({ kneeAngle: EXACT.knee - 6 }) }));
+  const j5b = judgeModels(S5, summarizeRepeatability(entries5b, -1, 2), "kneeFlexion", ["A", "B"], CONFIG.manual.minFrames);
+  check("Streuung beim Markieren 6° ≥ Unterschied → nicht entscheidbar", "undecided", j5b.status, j5b.status === "undecided");
+  const j5c = judgeModels(S5, R5, "kneeFlexion", ["A"], CONFIG.manual.minFrames);
+  check("Nur ein Modell", "single", j5c.status, j5c.status === "single");
+
+  section("M6: Wahre Geometrie am UT-/OT-Frame markiert → Ausgleich ergibt den genauen UT-Wert");
+  const truthMarks = {};
+  for (const f of sel) {
+    const g = geom(phaseAt(f.frame, FPS, (t) => t, RPM));
+    truthMarks[f.id] = { first: { hip: g.hip, knee: g.knee, ankle: g.ankle, heel: g.heel, toe: g.toe, shoulder: g.shoulder, elbow: g.elbow, wrist: g.wrist }, repeat: null };
+  }
+  const mv6 = manualMetricValues(sel, truthMarks, -1, CONFIG.manual.minFrames);
+  const raw6 = manualMetricValues(sel.map((f) => ({ ...f, offsets: {} })), truthMarks, -1, CONFIG.manual.minFrames);
+  // Rest-Fehler = Fehler der Modell-Interpolation selbst (gleiche Toleranz wie die Metriken: 1°)
+  check("Kniebeugung UT mit Ausgleich", `${f2(EXPECTED_KNEE)} ± 1°`, `${f2(mv6.kneeFlexionUT.median)} (ohne Ausgleich ${f2(raw6.kneeFlexionUT.median)})`,
+    near(mv6.kneeFlexionUT.median, EXPECTED_KNEE, 1));
+  check("Ausgleich bringt näher an den genauen UT", "ja",
+    Math.abs(mv6.kneeFlexionUT.median - EXPECTED_KNEE) < Math.abs(raw6.kneeFlexionUT.median - EXPECTED_KNEE) ? "ja" : "nein",
+    Math.abs(mv6.kneeFlexionUT.median - EXPECTED_KNEE) < Math.abs(raw6.kneeFlexionUT.median - EXPECTED_KNEE));
+  check("Hüftwinkel OT (engster Frame)", `${f2(HIP_MIN)} ± 1°`, f2(mv6.hipAngleOT.median), near(mv6.hipAngleOT.median, HIP_MIN, 1));
+  check("Rücken", `${BACK}°`, f2(mv6.backAngle.median), near(mv6.backAngle.median, BACK, 1e-9));
+  check("Rücken aus UT- und OT-Frames", 8, mv6.backAngle.n, mv6.backAngle.n === 8);
+
+  section("M7: Manuelle Werte in der Bewertung erst ab N Frames (Kniebeugung manuell 55° → Sattel höher)");
+  const N7 = CONFIG.manual.minFrames;
+  const marks50 = (count) => Object.fromEntries(utSel.slice(0, count).map((f) => [f.id, { first: mkPts({ kneeAngle: 125 }), repeat: null }]));
+  const assessWith = (marks) => {
+    const mv = manualMetricValues(sel, marks, -1, N7);
+    const mEff = applyManual(L1.m, mv);
+    return { mv, mEff, A: assess(mEff, DEFAULT_IN, CONFIG) };
+  };
+  const T2 = assessWith(marks50(N7 - 1));
+  check(`${N7 - 1} Frames → Modellwert bleibt`, `model, ${f1(L1.m.values.kneeFlexionUT.median)}°`,
+    `${T2.A.evaluations.kneeFlexionUT.valueSource}, ${f1(T2.A.evaluations.kneeFlexionUT.value)}°`,
+    T2.A.evaluations.kneeFlexionUT.valueSource === "model" && T2.A.evaluations.kneeFlexionUT.value === L1.m.values.kneeFlexionUT.median);
+  check("… keine Empfehlung", "ok", item(T2.A, "saddleHeight").status, item(T2.A, "saddleHeight").status === "ok");
+  const T3 = assessWith(marks50(N7));
+  const exp7 = [...utSel.slice(0, N7).map((f) => 55 + f.offsets.kneeFlexion)].sort((a, b) => a - b)[Math.floor(N7 / 2)];
+  const e7 = T3.A.evaluations.kneeFlexionUT;
+  check(`${N7} Frames → manueller Wert (Median aus 55° + Ausgleich)`, `manual, ${f6(exp7)}, n = ${N7}`, `${e7.valueSource}, ${f6(e7.value)}, n = ${e7.n}`,
+    e7.valueSource === "manual" && near(e7.value, exp7, 1e-9) && e7.n === N7);
+  check("Modellwert bleibt sichtbar", f1(L1.m.values.kneeFlexionUT.median), f1(e7.modelValue), e7.modelValue === L1.m.values.kneeFlexionUT.median);
+  const s7 = item(T3.A, "saddleHeight");
+  check("Empfehlung: Sattel höher", "now, höher", `${s7.status}, ${s7.action}`, s7.status === "now" && /höher/.test(s7.action ?? ""));
+  // 3 UT-Frames: alle Winkel, die am UT gelten, werden manuell; Hüftwinkel OT braucht OT-Frames
+  const expApplied = "kneeFlexionUT, backAngle, shoulderAngle, elbowAngle, footAngleUT";
+  check("Manuell: alle UT-Winkel, nicht der Hüftwinkel OT (keine OT-Frames markiert)", expApplied, T3.mEff.manualApplied.join(", "),
+    T3.mEff.manualApplied.join(", ") === expApplied);
+  check("Rücken manuell exakt", `${EXACT.back}`, f6(T3.A.evaluations.backAngle.value), near(T3.A.evaluations.backAngle.value, EXACT.back, 1e-9));
+  check("Original-Metriken unverändert", "model", L1.m.values.kneeFlexionUT.source ?? "model", L1.m.values.kneeFlexionUT.source === undefined);
 } catch (e) {
   check("Test ohne Absturz", "kein Fehler", e.message, false);
   console.error(e);
