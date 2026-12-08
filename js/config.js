@@ -9,8 +9,12 @@ export const CONFIG = {
     mediapipe: {
       // Version der Bibliothek @mediapipe/tasks-vision (fest gepinnt, damit nichts unerwartet bricht)
       libVersion: "1.3.0",
-      // "full" = schneller, "heavy" = genauer, aber langsamer
+      // Standard-Modell; in der UI umschaltbar
       variant: "full",
+      variants: {
+        full:  { label: "full (schneller)", sizeMB: 9.4 },
+        heavy: { label: "heavy (genauer, langsamer)", sizeMB: 30.7 },
+      },
       // "GPU" ist schneller; fällt automatisch auf "CPU" zurück, wenn GPU nicht geht
       delegate: "GPU",
       minPoseDetectionConfidence: 0.5,
@@ -25,9 +29,15 @@ export const CONFIG = {
     maxSeconds: 120,         // längere Videos nur bis hierhin analysieren
     minConfidence: 0.5,      // Punkte mit geringerer confidence werden verworfen
     corePoints: ["hip", "knee", "ankle"],   // ohne diese ist ein Frame unbrauchbar
-    // Seitenerkennung: mittlere confidence dieser Punkte je Seite vergleichen
-    sidePoints: ["hip", "knee", "ankle", "heel", "toe", "shoulder", "elbow", "wrist"],
-    sideMinDiff: 0.1,        // kleinerer Unterschied -> „Seite unsicher“
+    // Fahrtrichtung: Median-Abstand (x) von Nase/Handgelenken zur Hüftmitte muss mindestens
+    // so groß sein (in Oberschenkellängen), sonst „nicht eindeutig“
+    facingMinOffsetRel: 0.1,
+    // Gegenprobe: kameraferne Seite um mehr als das sicherer erkannt -> Warnung
+    sideMinDiff: 0.1,
+    foot: {
+      maxLengthDeviationRel: 0.3,   // Fußlänge (Ferse–Fußspitze) max. 30 % vom Median abweichend
+      warnInvalidRate: 0.2,         // mehr unplausible Fuß-Frames -> Hinweis
+    },
     // Ausreißer (Hampel-Filter): Abstand zum Median der Nachbar-Frames
     outlierWindowSeconds: 0.1,      // halbe Fensterbreite
     outlierMaxDeviationRel: 0.25,   // in Oberschenkellängen
@@ -36,6 +46,13 @@ export const CONFIG = {
     // Bewegungsanalyse (Winter 2009, Biomechanics and Motor Control of Human Movement)
     smoothingCutoffHz: 6,
     warnValidRate: 0.6,      // weniger brauchbare Frames -> Warnung
+  },
+
+  // Tret-Zyklen (über die Bahn des Knöchels)
+  cycles: {
+    minRpm: 40,              // Zyklen außerhalb dieser Trittfrequenz werden verworfen
+    maxRpm: 140,
+    minCycles: 5,            // weniger erkannte Zyklen -> Warnung
   },
 
   // Erkennung von Kamerabewegung über Hintergrund-Bildstücke
@@ -54,10 +71,11 @@ export const CONFIG = {
   },
 
   overlay: {
-    // Punkte mit geringerer confidence werden (in der Live-Ansicht) nicht gezeichnet
+    // Punkte mit geringerer confidence werden (in der Rohansicht) nicht gezeichnet
     minConfidence: 0.5,
-    colors: { left: "#3fa9f5", right: "#ff7a3d", center: "#ffffff" },
-    otherSideAlpha: 0.35,    // nicht ausgewertete Seite blass zeichnen
+    // raw = Rohausgabe des Modells (beide Seiten), near = ausgewertete kameranahe Seite
+    colors: { raw: "#ffffff", near: "#ff7a3d" },
+    rawAlpha: 0.7,
     pointRadius: 5,
     lineWidth: 3,
   },
@@ -81,5 +99,3 @@ export const SKELETON_SIDE = [
   ["ankle", "toe"],
 ];
 
-// Verbindungen zwischen linker und rechter Seite
-export const SKELETON_CROSS = ["shoulder", "hip"];

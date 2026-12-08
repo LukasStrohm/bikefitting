@@ -19,9 +19,14 @@
   <main>
     <section class="card">
       <h2>1. Video Seitenansicht</h2>
-      <label class="upload">
+      <p class="row">
+        <label for="side-video-input">Video:</label>
         <input type="file" id="side-video-input" accept="video/*">
-      </label>
+      </p>
+      <p class="row">
+        <label for="model-select">Pose-Modell:</label>
+        <select id="model-select"></select>
+      </p>
       <p id="status" class="status">Bitte ein Video der Seitenansicht wählen.</p>
     </section>
 
@@ -31,14 +36,22 @@
         <canvas id="overlay"></canvas>
       </div>
       <p class="legend">
-        <span class="dot left"></span> linke Körperseite
-        <span class="dot right"></span> rechte Körperseite
-        <span class="hint">· nach der Analyse: blass = nicht ausgewertete Seite, hohler Punkt = interpoliert</span>
+        <span class="dot raw"></span> Rohausgabe des Modells (Vorschau, beide Seiten)
+        <span class="dot near"></span> ausgewertete kameranahe Seite
+        <span class="hint">· hohler Punkt = interpoliert</span>
       </p>
       <div class="controls">
-        <button id="analyze-btn" disabled>Analyse starten</button>
+        <button id="analyze-btn" class="load-btn" disabled>
+          <span class="btn-bar" aria-hidden="true"></span>
+          <span class="btn-label" aria-live="polite">Analyse starten</span>
+        </button>
         <button id="cancel-btn" class="secondary" hidden>Abbrechen</button>
       </div>
+      <div id="model-error" class="msg error" role="alert" hidden>
+        <span id="model-error-text"></span>
+        <button id="retry-btn" type="button">Erneut versuchen</button>
+      </div>
+      <p id="model-hint" class="hint small" hidden></p>
       <div id="progress-wrap" hidden>
         <progress id="progress" max="1" value="0"></progress>
         <p id="progress-text" class="status"></p>
@@ -48,16 +61,17 @@
     <section class="card" id="results" hidden>
       <h2>2. Aufnahme- und Erkennungsqualität</h2>
       <div id="warnings"></div>
-      <p>
-        <label for="side-select">Ausgewertete Seite:</label>
-        <select id="side-select">
+      <p class="row">
+        <label for="facing-select">Fahrtrichtung im Bild:</label>
+        <select id="facing-select">
           <option value="auto">automatisch</option>
-          <option value="left">links</option>
-          <option value="right">rechts</option>
+          <option value="left">nach links</option>
+          <option value="right">nach rechts</option>
         </select>
       </p>
-      <p id="side-info" class="status"></p>
+      <p id="facing-info" class="status"></p>
       <div id="quality"></div>
+      <div id="comparison"></div>
     </section>
   </main>
 

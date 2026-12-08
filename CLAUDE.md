@@ -2,7 +2,7 @@
 
 ## Ziel
 Eine Web-App nur für Bike-Fitting am **Rennrad**. Ablauf für die nutzende Person:
-1. Video(s) hochladen (Seitenansicht Pflicht, Frontansicht optional)
+1. Video(s) hochladen (eine Seitenansicht Pflicht; optional zweite Seitenansicht von der anderen Körperseite und Frontansicht)
 2. App erkennt per Computer Vision die Körperhaltung und berechnet die Fitting-Metriken
 3. App gibt Empfehlungen – **jede mit Evidenz-Label und ehrlicher Unsicherheit**
 4. Fitting wird gespeichert; beim nächsten Fitting (1–3 Monate später) Vergleich mit dem letzten
@@ -29,8 +29,9 @@ Die App ist ein **Messwerkzeug mit transparenter Bewertung**, kein Orakel.
 
 ### Pose-Modell (austauschbar!)
 - `js/pose.js` definiert eine **einheitliche Schnittstelle**: Eingabe Video-Frame → Ausgabe Liste benannter Punkte
-  (`hip, knee, ankle, heel, toe, shoulder, elbow, wrist` je Seite, jeweils `{x, y, confidence}`).
+  (`hip, knee, ankle, heel, toe, shoulder, elbow, wrist` je Seite `left`/`right` = anatomische Körperseite, dazu einzeln `nose`; jeweils `{x, y, confidence}`).
 - Alle anderen Module arbeiten nur mit diesen Namen, **nie mit modellspezifischen Indizes**.
+- MediaPipe erkennt die Körperseiten in der Seitenansicht korrekt (getestet). Die Ableitung kameranah/kamerafern macht `analysis.js` über die Fahrtrichtung.
 - Backend v1: **MediaPipe Pose Landmarker** (`@mediapipe/tasks-vision` per CDN, Modell `pose_landmarker_full` bzw. `heavy`, `runningMode: "VIDEO"`, `numPoses: 1`). Liefert Ferse + Fußspitze.
 - Backend v2 (später, Meilenstein 8): **RTMPose mit Halpe-26-Keypoints** (inkl. Fußpunkte) über ONNX Runtime Web. Dann A/B-Vergleich beider Modelle auf denselben Videos.
 - Modellwahl in `config.js` umschaltbar.
@@ -41,7 +42,7 @@ index.html
 css/style.css
 js/app.js            UI, Ablauf, Tabs
 js/pose.js           Modell-Schnittstelle + Backends (MediaPipe, später RTMPose)
-js/analysis.js       Frame-für-Frame-Analyse, Seitenerkennung, Qualität
+js/analysis.js       Frame-für-Frame-Analyse, Fahrtrichtung/kameranah, Fuß-Plausibilität, Qualität
 js/filter.js         Signalverarbeitung (Ausreißer, Lücken, Butterworth-Glättung)
 js/camera.js         Erkennung von Kamerabewegung
 js/metrics.js        Winkel, Tret-Zyklen, Metriken
@@ -59,10 +60,15 @@ js/config.js         ALLE Zielbereiche, Quellen, Labels, Schwellen (zentral)
   - 30–60 s gleichmäßig treten, Hände an den Hoods
 - App fragt ab: **Intensität beim Filmen** (locker / zügig), Kurbellänge, Ziel (Komfort/Langstrecke oder Sportlich).
 - App erkennt Kamerabewegung (Drift fester Punkte) und warnt.
-- Seitenansicht: die der Kamera zugewandte Körperseite (höhere confidence).
+- **Seitenansicht: Fahrtrichtung im Bild wird automatisch bestimmt** (Median der x-Position von Nase und Handgelenken relativ zur Hüftmitte). Fahrtrichtung links im Bild = linke Körperseite zur Kamera. Erkannte Richtung und abgeleitete Körperseite werden angezeigt und sind **manuell änderbar**. Die Körperseite (`bodySide`) und ob sie automatisch/manuell bestimmt wurde, werden mit dem Fitting gespeichert. Gegenprobe: Wird die kameraferne Seite deutlich sicherer erkannt, Warnung.
+- **Optional zweites Seitenvideo** von der anderen Körperseite (Kamera auf die andere Seite des Rads, gleicher Abstand/Höhe, gleiche Intensität), für den Beinvergleich.
 
 ## Messung
-- Frames mit niedriger confidence verwerfen; Glättung der Punkte über die Zeit.
+- Intern wird mit „kameranah“/„kamerafern“ gearbeitet. Ausgewertet wird **ausschließlich die kameranahe Seite**; die kameraferne ist verdeckt und vom Modell nur geschätzt.
+- Frames mit niedriger confidence verwerfen; Ausreißer (Hampel), kurze Lücken linear füllen; Glättung (Butterworth 6 Hz, filtfilt).
+- **Fuß-Plausibilität:** Fußspitze muss in Fahrtrichtung vor der Ferse liegen; Fußlänge (Ferse–Fußspitze) max. 30 % vom Median abweichend (Schwelle in config.js). Sonst nur Ferse + Fußspitze dieses Frames ungültig → interpolieren. Anzahl in der Qualitätstabelle zeigen.
+- **Tret-Zyklen über den Knöchel:** Phase = Winkel des Knöchels um den Mittelpunkt seiner Bahn; Zyklus von 9 Uhr bis 9 Uhr, darin UT/OT/3 Uhr. Zyklen außerhalb 40–140 U/min verwerfen.
+- **Modell in der UI umschaltbar** (full/heavy); pro Analyse Laufzeit, ms/Frame, brauchbare Frames, Zyklen und Kniebeugung UT (Median + IQR) in einer Vergleichstabelle.
 - Werte immer als **Median über alle erkannten Tret-Zyklen**, dazu Streuung (IQR) anzeigen.
 - Tret-Zyklen: unterer Totpunkt (UT) = Fuß am tiefsten, oberer Totpunkt (OT) = am höchsten, 3 Uhr = Fuß am weitesten vorne.
 - **Manuelle Korrektur:** Am Standbild des UT (und OT) kann man die Punkte per Drag & Drop auf die anatomischen Landmarken ziehen (Trochanter major, Kniegelenk lateral, Malleolus lateralis). Korrigierte Werte werden bevorzugt und gekennzeichnet. Hintergrund: Pose-Modelle setzen Gelenkzentren anders als Bike-Fitter.
@@ -87,21 +93,29 @@ js/config.js         ALLE Zielbereiche, Quellen, Labels, Schwellen (zentral)
    Modelle messen das Sprunggelenk am schlechtesten → keine Empfehlung. Aber: Warnhinweis, wenn starke Fußstreckung am UT den Kniewinkel beeinflusst.
 5. **Knie-Tracking frontal – ⚪ Nur Info (qualitativ)**
    Seitliche Abweichung Knie von Linie Hüfte–Knöchel, je Bein. Nur Muster anzeigen („wandert deutlich nach innen“), keine mm-Empfehlung. Keine belegten Empfehlungen zu Cleats/Q-Faktor.
+6. **Beinvergleich (nur mit zwei Seitenvideos) – ⚪ Nur Info**
+   Gegenüberstellung je Metrik linkes vs. rechtes Bein (Median + IQR beider Videos), v. a. Kniebeugung am UT und Sprunggelenk.
+   Differenz nur als „Unterschied“ werten, wenn sie **größer als die kombinierte Messunsicherheit** ist; sonst „kein messbarer Unterschied“.
+   Hinweis: Unterschiede können auch vom Aufnahme-Setup kommen (Abstand, Höhe, Winkel der Kamera je Seite) – nur bei gleichem Setup vergleichen.
+   Deutlicher Unterschied → Hinweis auf mögliche Beinlängendifferenz/Fehlstellung, Abklärung durch Fachperson; **keine** automatische Ausgleichs-Empfehlung (Keile, Unterlagen).
+   Sattelhöhe bei zwei Videos: 🟠 Faustregel (Fitter-Praxis, keine Studien): am Bein mit der geringeren Kniebeugung am UT ausrichten, damit kein Bein überstreckt.
 
 Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 
 ## Speichern & Vergleich
 - Pro Fitting: Datum, Profil (z. B. „Lukas“, „Papa“), Rad, Ziel, Intensität, Kurbellänge, Modell + Version, alle Metriken (Median + IQR), manuell korriert ja/nein, Empfehlungen, umgesetzte Änderungen (Freitext). **Keine Videos speichern.**
+- Seitenvideos je Körperseite: `sideViews: { left: {...} | null, right: {...} | null }` – Schlüssel = `bodySide` (kameranahe Körperseite, aus Fahrtrichtung), je Eintrag Metriken, Qualität, Warnungen, manuell korrigiert ja/nein. Mindestens ein Eintrag; Beinvergleich nur, wenn beide vorhanden.
+- Verlauf vergleicht **gleiche Körperseite** mit gleicher Körperseite.
 - Ansicht „Verlauf“: aktuelles vs. letztes Fitting, Differenzen farbig; Hinweis, dass Vergleiche nur bei gleichem Aufnahme-Setup aussagekräftig sind.
 - Export/Import JSON.
 
 ## Meilensteine
 1. Grundgerüst: Upload Seitenansicht, Video mit Skelett-Overlay
-2. Frame-für-Frame-Analyse, Seitenerkennung, Qualitätsfilter, Fortschritt
+2. Frame-für-Frame-Analyse, Fahrtrichtung → kameranahe Seite, Qualitätsfilter, Fuß-Plausibilität, Fortschritt, Modellwahl + Vergleich
 3. Tret-Zyklen + alle seitlichen Metriken (Median, IQR), Diagramm Kniewinkel
 4. Eingaben (Kurbellänge, Ziel, Intensität), config.js, Bewertung mit Evidenz-Labels, Empfehlungen
 5. Manuelle Korrektur am UT-/OT-Standbild
-6. Frontansicht (optional), Knie-Tracking qualitativ
+6. Zweites Seitenvideo (andere Körperseite) + Beinvergleich; Frontansicht (optional), Knie-Tracking qualitativ
 7. Profile, Speichern, Verlauf, Export/Import, Aufnahme-Anleitung, GitHub Pages
 8. Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich
 

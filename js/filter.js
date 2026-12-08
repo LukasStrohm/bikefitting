@@ -8,6 +8,24 @@ export function median(values) {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
+// Quantil q (0..1) mit linearer Interpolation
+export function quantile(values, q) {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const pos = (s.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return s[lo] + (s[hi] - s[lo]) * (pos - lo);
+}
+
+// Median + Quartile + IQR (Interquartilsabstand = Streuung der mittleren 50 %)
+export function summarize(values) {
+  if (values.length === 0) return { n: 0, median: null, q1: null, q3: null, iqr: null };
+  const q1 = quantile(values, 0.25);
+  const q3 = quantile(values, 0.75);
+  return { n: values.length, median: median(values), q1, q3, iqr: q3 - q1 };
+}
+
 export function countValid(series) {
   return series.reduce((n, p) => n + (p ? 1 : 0), 0);
 }
