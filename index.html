@@ -42,6 +42,26 @@
         <label for="model-select">Pose-Modell:</label>
         <select id="model-select"></select>
       </p>
+      <fieldset class="inputs">
+        <legend>Angaben zum Fitting</legend>
+        <p class="row">
+          <label for="crank-input">Kurbellänge:</label>
+          <input type="number" id="crank-input" inputmode="decimal"> mm
+          <span id="crank-error" class="field-error" role="alert" hidden></span>
+        </p>
+        <p class="row">
+          <label for="goal-select">Ziel:</label>
+          <select id="goal-select"></select>
+        </p>
+        <p class="row">
+          <label for="intensity-select">Intensität beim Filmen:</label>
+          <select id="intensity-select"></select>
+        </p>
+        <p class="hint small">
+          Die Kurbellänge steht meist auf der Innenseite der Kurbel (z. B. „172.5“). Sie dient als Maßstab für mm-Angaben.
+          Alle Angaben lassen sich auch nach der Analyse ändern – die Bewertung rechnet sofort neu.
+        </p>
+      </fieldset>
       <p id="status" class="status">Bitte ein Video der Seitenansicht wählen.</p>
     </section>
 
@@ -130,7 +150,9 @@
       <h2>3. Metriken (kameranahe Seite)</h2>
       <p class="hint small">
         Je Metrik der Median über alle ausgewerteten Tret-Zyklen, dazu die Streuung (IQR = Bereich der mittleren 50 %).
-        Bewertung mit Zielbereichen und Empfehlungen folgen in Meilenstein 4 – bis dahin ist alles ⚪ nur Info.
+        Bewertung: <strong>im Bereich</strong> · <strong>knapp daneben</strong> (Abweichung höchstens so groß wie die
+        Messunsicherheit – im Rahmen der Messgenauigkeit ok) · <strong>deutlich daneben</strong> (→ Empfehlung in Karte 4).
+        🟢 Studienbasiert · 🟠 Faustregel · ⚪ Nur Info (keine Bewertung).
       </p>
       <div id="metrics-table"></div>
       <h3>Kniebeugung über die Zeit</h3>
@@ -142,6 +164,25 @@
         <canvas id="knee-chart" class="time-chart" tabindex="0" aria-label="Diagramm: Kniebeugung in Grad über die Videozeit mit UT und OT je Tret-Zyklus; Medianwerte in der Tabelle darüber"></canvas>
         <div id="knee-tooltip" class="chart-tooltip" role="status" hidden></div>
       </div>
+    </section>
+
+    <section class="card" id="assess-card" hidden>
+      <h2>4. Bewertung und Empfehlungen</h2>
+      <p class="disclaimer">
+        Richtwerte aus Studien bzw. Erfahrung, gemessen per Video mit begrenzter Genauigkeit –
+        kein Ersatz für ein professionelles Bike-Fitting. Bei Schmerzen bitte eine Fachperson aufsuchen.
+        Immer nur <strong>eine Änderung</strong> auf einmal, in kleinen Schritten, danach neu filmen und messen.
+      </p>
+      <p id="assess-inputs" class="status"></p>
+      <div id="assess-blocked"></div>
+      <ol id="recommendations" class="recommendations"></ol>
+      <details class="fitting-preview">
+        <summary>Fitting-Daten (Vorschau)</summary>
+        <p class="hint small">
+          Diese Daten werden später (Meilenstein 7) gespeichert und mit dem nächsten Fitting verglichen. Keine Videos.
+        </p>
+        <pre id="fitting-json"></pre>
+      </details>
     </section>
   </main>
 

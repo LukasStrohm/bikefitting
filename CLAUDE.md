@@ -123,6 +123,7 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 - Pro Fitting: Datum, Profil (z. B. „Lukas“, „Papa“), Rad, Ziel, Intensität, Kurbellänge, Modell + Version, alle Metriken (Median + IQR), manuell korriert ja/nein, Empfehlungen, umgesetzte Änderungen (Freitext). **Keine Videos speichern.**
 - Seitenvideos je Körperseite: `sideViews: { left: {...} | null, right: {...} | null }` – Schlüssel = `bodySide` (kameranahe Körperseite, aus Fahrtrichtung), je Eintrag Metriken, Qualität, Warnungen, manuell korrigiert ja/nein. Mindestens ein Eintrag; Beinvergleich nur, wenn beide vorhanden.
 - Verlauf vergleicht **gleiche Körperseite** mit gleicher Körperseite.
+- Verlauf vergleicht nur Fittings mit **gleichem Pose-Modell** (`model.model`, z. B. full vs. heavy, und Backend). Bei unterschiedlichem Modell: deutlicher Hinweis (gelb), dass Differenzen auch vom Modell kommen können (full/heavy unterscheiden sich systematisch um ca. 3°, siehe „Modellunterschied“); Differenzen dann nicht farbig als Veränderung werten.
 - Je Seitenvideo zusätzlich die Zeitbasis: `timeScale: { factor, source: "auto" | "manual" }` (Zeitlupenfaktor, 1 = Echtzeit) und die Abtastrate: `sampling: { fps, source: "detected" | "manual" | "default", nativeFps }`.
 - Ansicht „Verlauf“: aktuelles vs. letztes Fitting, Differenzen farbig; Hinweis, dass Vergleiche nur bei gleichem Aufnahme-Setup aussagekräftig sind.
 - Export/Import JSON.
@@ -132,18 +133,38 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 2. Frame-für-Frame-Analyse, Fahrtrichtung → kameranahe Seite, Qualitätsfilter, Fuß-Plausibilität, Fortschritt, Modellwahl + Vergleich
 3. Tret-Zyklen + alle seitlichen Metriken (Median, IQR), Diagramm Kniewinkel
 4. Eingaben (Kurbellänge, Ziel, Intensität), config.js, Bewertung mit Evidenz-Labels, Empfehlungen
-5. Manuelle Korrektur am UT-/OT-Standbild
+5. Manuelle Korrektur am UT-/OT-Standbild; dazu Vergleich am selben Standbild: manuell gesetzte Punkte gegenüber full und heavy (Abweichung der Punkte in px/mm und der daraus berechneten Winkel, v. a. Kniebeugung UT, Schulter, Ellbogen) – klärt, welches Modell näher an den Landmarken liegt
 6. Zweites Seitenvideo (andere Körperseite) + Beinvergleich; Frontansicht (optional), Knie-Tracking qualitativ
-7. Profile, Speichern, Verlauf, Export/Import, Aufnahme-Anleitung, GitHub Pages
+7. Profile, Speichern, Verlauf (nur gleiches Modell vergleichen, sonst deutlicher Hinweis), Export/Import, Aufnahme-Anleitung, GitHub Pages
 8. Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich
 
-## Stand & Erkenntnisse (nach Meilenstein 3)
-**Erledigt:** Meilenstein 1–3. Karte „3. Metriken“: Tabelle aller seitlichen Metriken (Median, IQR, Zyklen n/gesamt, Evidenz-Label, Hinweis; Definitionen in `SIDE_METRICS` in config.js, vorerst alle ⚪) und Diagramm Kniebeugung über die Videozeit mit UT/OT. Einzelwerte je Zyklus in `cycle.values` (für M5). Bewertung/Zielbereiche folgen in M4.
+## Stand & Erkenntnisse (nach Meilenstein 4)
+**Erledigt:** Meilenstein 1–4.
+
+**Meilenstein 4 – Bewertung und Empfehlungen (`js/recommend.js`, Karte „4. Bewertung und Empfehlungen“):**
+- Eingaben in Karte 1 (`CONFIG.inputs`): Kurbellänge (Standard `metrics.crankLengthDefaultMm` 172,5, erlaubt 150–185; ungültig → Hinweis, letzter gültiger Wert bleibt), Ziel (`sport`/`comfort`), Intensität (`easy`/`brisk`). **Auch nach der Analyse änderbar**, alles rechnet sofort neu (keine neue Bildanalyse).
+- Zielbereiche/Quellen in `TARGETS` (config.js), Bereiche + Reihenfolge in `AREAS`, Evidenz-Label weiter in `SIDE_METRICS` (Kniebeugung 🟢, Hüftwinkel OT + Rücken 🟠, Rest ⚪). Schwellen in `CONFIG.assessment`.
+- **Drei Stufen**, Abweichung = Abstand zur nächsten Bereichsgrenze: `in` (im Bereich) / `near` (≤ ±5° = „im Rahmen der Messgenauigkeit ok“, keine Empfehlung) / `off` (> 5° → Empfehlung).
+- Status je Bereich: `now` nur für den **ersten** Bereich mit `off` („Jetzt ändern“), weitere `off` → `later` („Nach der Änderung neu messen“). Außerdem `ok`, `okUncertain`, `unmeasurable`, `blocked` (weniger als `cycles.minCycles` Zyklen → keine Empfehlung).
+- **Sattelhöhe in mm:** Ziel = **Mitte** des Bereichs (locker 38°, zügig 35°). Abstand Hüfte–Knöchel per Kosinussatz mit gemessener Ober-/Unterschenkellänge (`metrics.segments`, Median px über die Zyklen) für Ziel- und Ist-Wert, Differenz / Maßstab (Kurbellänge) = Gesamtänderung. Angezeigt getrennt: Gesamtänderung, **erster Schritt max. 10 mm** (`maxStepMm`), Unsicherheit in mm aus Ist ± 5°. Näherung: Sattel ändert sich wie der Abstand Hüfte–Knöchel, Sprunggelenk konstant. Bei Fußwinkel UT > 35° (`footExtensionWarnDeg`, 🟠) Hinweis, dass die mm-Angabe unsicherer ist.
+- **Sattelversatz:** Hüftwinkel OT < 55° → „Sattel ca. 5 mm nach vorne“, > 65° → „nach hinten“ (Begründung: bei festem Rücken öffnet ein Sattel weiter vorne den Hüftwinkel; von Lukas bestätigt). Immer Hinweis: vorne senkt die effektive Sattelhöhe, hinten erhöht sie → Sattelhöhe neu prüfen. Bei engem Hüftwinkel zusätzlich: kann auch von zu tiefem Sattel oder zu tiefem/weitem Lenker kommen.
+- **Reach/Drop nur als Option** (`optional: true`), nie als Anweisung, z. B. „Haltung eher sportlich. Wenn du es komfortabler willst: Lenker etwas höher oder näher (ca. 5 mm).“ Grund: Faustregel, stark von Vorliebe und Beweglichkeit abhängig.
+- Faustregeln ohne mm-Berechnung: feste Schrittweite `ruleStepMm` (5 mm).
+- **Fitting-Objekt** (`buildFitting` in app.js) nur im Speicher, als JSON-Vorschau aufklappbar in Karte 4: Datum, Eingaben, Modell, `sideViews: {left, right}` mit Metriken (Median/IQR), Bewertung, Empfehlungen (inkl. mm), `timeScale`, `sampling`, `bodySideSource`, `manuallyCorrected: false`. Speichern/Verlauf → Meilenstein 7. Bei `timeScale.pending` gibt es kein Fitting.
+- Tests L1–L13 in `tests/synthetic.html`: `makePerson({hip, back})` erzeugt Testpersonen mit gezielter Abweichung; erwartete mm unabhängig aus 2L·cos(Kniebeugung/2) · Kurbellänge / R. Geprüft: alles im Bereich → keine Empfehlung; Sattel zu hoch/zu tief → Richtung + mm (± 2 mm) + Schritt 10 mm + Unsicherheit; knapp daneben; locker vs. zügig; Kurbellänge 165 skaliert; Sattelversatz vor/zurück mit Hinweisen; Rücken als Option (Komfort/sportlich); nur ein „Jetzt ändern“; zu wenige Zyklen; gespiegelt gleich.
+
+**Modellunterschied full vs. heavy – gelernt am echten Testvideo (nach M4):**
+- Beide Modelle sind für sich **reproduzierbar** (heavy heute = gleicher Wert wie der Lauf aus M3), unterscheiden sich aber **systematisch**: Kniebeugung UT 40,4° (full) vs. 43,3° (heavy), also ca. 3°; Schulter- und Ellbogenwinkel bei full ca. 3–4° kleiner.
+- Der Unterschied liegt innerhalb der Messunsicherheit (±5°), kann aber die Bewertung kippen: Bei „locker“ (33–43°) ist full „im Bereich“, heavy „knapp daneben“.
+- **Welches Modell stimmt, ist offen** – das klärt erst der Vergleich mit manuell gesetzten Punkten am selben Standbild (M5). Bis dahin kein Modell als „richtig“ behandeln.
+- Das Modell steht im Fitting-Objekt (`model`: Modellname, Backend, Version, Hardware); der Verlauf (M7) vergleicht nur bei gleichem Modell.
+
+**Meilenstein 3 (Metriken):** Karte „3. Metriken“: Tabelle aller seitlichen Metriken (Median, IQR, Zyklen n/gesamt, Evidenz-Label, Hinweis; Definitionen in `SIDE_METRICS` in config.js, vorerst alle ⚪) und Diagramm Kniebeugung über die Videozeit mit UT/OT. Einzelwerte je Zyklus in `cycle.values` (für M5).
 
 **Metriken – Festlegungen:**
 - Vorzeichen unabhängig von der Fahrtrichtung (`dir`): Rückenwinkel = Neigung Hüfte→Schulter (0° flach, 90° aufrecht); Fußwinkel UT positiv = Fußspitze tiefer als Ferse; „Knie vor/hinter dem Knöchel (Näherung)“ positiv = Knie vorne. KOPS wird mit dem **Knöchel** statt der Pedalachse angenähert (Pedalachse ist kein Modellpunkt).
 - Hüftwinkel OT = kleinster Winkel Schulter–Hüfte–Knie im Zyklus; Rücken/Schulter/Ellbogen = Median im Zyklus; Sprunggelenk Min/Max/Range im Zyklus. Werte über einen Zyklus nur bei ≥ 80 % gültigen Frames (`metrics.minCycleCoverage`).
-- Maßstab px→mm: mittlerer Abstand der Knöchel-Punkte vom Bahnmittelpunkt ≈ Kurbellänge (Breite/Höhe der Bahn fiel bei 20 Bildern/Umdrehung 1–2 % zu klein aus). Kurbellänge bis M4 angenommen (`crankLengthDefaultMm` 172,5), in der Tabelle gekennzeichnet.
+- Maßstab px→mm: mittlerer Abstand der Knöchel-Punkte vom Bahnmittelpunkt ≈ Kurbellänge (Breite/Höhe der Bahn fiel bei 20 Bildern/Umdrehung 1–2 % zu klein aus). Kurbellänge aus der Eingabe (seit M4).
 - **UT und 3 Uhr werden zwischen Frames interpoliert** (Parabel durch die drei Knöchel-Werte um das Extrem, Wert linear dazwischen). Gelernt: Bei 30 fps/90 U/min dreht die Kurbel 18° pro Frame; mit Hüfte hinter dem Tretlager lag die Kniebeugung am besten Frame sonst ~3° daneben (39,1° statt 36,3°). Außerdem entschied bei zwei gleich weit vorne liegenden Frames die Rundung (gespiegeltes Video ergab anderen Wert).
 
 **Seitenzuordnung – gelernt:**

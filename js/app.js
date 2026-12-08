@@ -1,9 +1,11 @@
-// UI und Ablauf: Video laden, Live-Vorschau, Frame-für-Frame-Analyse, Qualität, Modellvergleich
-import { CONFIG, SKELETON_SIDE, POINT_LABELS, EVIDENCE, SIDE_METRICS } from "./config.js";
+// UI und Ablauf: Video laden, Live-Vorschau, Frame-für-Frame-Analyse, Qualität, Modellvergleich,
+// Bewertung + Empfehlungen
+import { CONFIG, SKELETON_SIDE, POINT_LABELS, EVIDENCE, SIDE_METRICS, TARGETS } from "./config.js";
 import { createPoseDetector, SIDES, KEYPOINT_NAMES } from "./pose.js";
 import { analyzeVideo, processAnalysis, measureFrameRate, chooseSampleFps } from "./analysis.js";
 import { computeSideMetrics } from "./metrics.js";
 import { createTimeChart } from "./charts.js";
+import { assess } from "./recommend.js";
 
 const $ = (id) => document.getElementById(id);
 const fileInput = $("side-video-input");
@@ -46,6 +48,8 @@ let runs = [];            // alle Analysen dieses Videos (für den Modellverglei
 let analysis = null;      // aktuelle (letzte) Analyse: Rohdaten
 let processed = null;     // aktuelle aufbereitete Punkte (nur kameranah)
 let metrics = null;       // Tret-Zyklen, Kniewinkel
+let assessment = null;    // Bewertung + Empfehlungen
+let fitting = null;       // Fitting-Daten (Speichern folgt in Meilenstein 7)
 let cancelRequested = false;
 let lastVideoTime = -1;
 
@@ -193,6 +197,40 @@ modelSelect.addEventListener("change", async () => {
   lastVideoTime = -1;      // Vorschau mit neuem Modell neu zeichnen
 });
 
+// --- Eingaben zum Fitting (Kurbellänge, Ziel, Intensität) -------------------
+const crankInput = $("crank-input");
+const crankError = $("crank-error");
+const goalSelect = $("goal-select");
+const intensitySelect = $("intensity-select");
+const IN = CONFIG.inputs;
+for (const [sel, cfg] of [[goalSelect, IN.goal], [intensitySelect, IN.intensity]]) {
+  for (const [value, label] of Object.entries(cfg.options)) sel.add(new Option(label, value));
+  sel.value = cfg.default;
+}
+Object.assign(crankInput, {
+  min: IN.crankLength.minMm, max: IN.crankLength.maxMm, step: IN.crankLength.stepMm,
+  value: CONFIG.metrics.crankLengthDefaultMm,
+});
+let crankLengthMm = CONFIG.metrics.crankLengthDefaultMm;   // letzter gültiger Wert
+
+// Aktuelle Eingaben. Ungültige Kurbellänge: Hinweis, letzter gültiger Wert bleibt.
+function readInputs() {
+  const v = crankInput.valueAsNumber;
+  const { minMm, maxMm } = IN.crankLength;
+  const valid = Number.isFinite(v) && v >= minMm && v <= maxMm;
+  if (valid) crankLengthMm = v;
+  crankInput.setAttribute("aria-invalid", String(!valid));
+  crankError.hidden = valid;
+  crankError.textContent = valid ? "" :
+    `Bitte eine Kurbellänge zwischen ${minMm} und ${maxMm} mm eingeben – verwendet wird weiter ${num(crankLengthMm, 1)} mm.`;
+  return { crankLengthMm, goal: goalSelect.value, intensity: intensitySelect.value };
+}
+
+// Änderungen gelten sofort (keine neue Bildanalyse nötig)
+for (const el of [crankInput, goalSelect, intensitySelect]) {
+  el.addEventListener("change", () => { readInputs(); if (analysis) updateProcessing(); });
+}
+
 // --- Video auswählen -------------------------------------------------------
 fileInput.addEventListener("change", async () => {
   const file = fileInput.files[0];
@@ -205,9 +243,10 @@ fileInput.addEventListener("change", async () => {
   playerEl.hidden = false;
   resultsEl.hidden = true;
   metricsCard.hidden = true;
+  $("assess-card").hidden = true;
   mode = "live";
   runs = [];
-  analysis = processed = metrics = null;
+  analysis = processed = metrics = assessment = fitting = null;
   // Bildrate messen, sobald das erste Bild da ist (Video spielt dazu kurz stumm)
   videoFrameRate = null;
   frameRatePromise = new Promise((resolve, reject) => {
@@ -346,8 +385,11 @@ function overrides() {
 
 // Rohdaten (neu) aufbereiten, z. B. nach Änderung der Fahrtrichtung
 function updateProcessing() {
+  const inputs = readInputs();
   processed = processAnalysis(analysis, CONFIG, overrides());
-  metrics = computeSideMetrics(processed, CONFIG);
+  metrics = computeSideMetrics(processed, CONFIG, { crankLengthMm: inputs.crankLengthMm });
+  assessment = assess(metrics, inputs, CONFIG);
+  fitting = processed.timeScale.pending ? null : buildFitting();
   renderResults();
   drawAnalyzedAt(video.currentTime);
 }
@@ -388,7 +430,7 @@ function renderResults() {
   // Zeitlupenfaktor mehrdeutig und noch nicht gewählt -> deutlich nachfragen, keine Ergebnisse zeigen
   const ts = p.timeScale;
   renderSlowChoice(ts);
-  for (const el of [$("quality"), diagnoseEl, $("comparison"), metricsCard]) el.hidden = ts.pending;
+  for (const el of [$("quality"), diagnoseEl, $("comparison"), metricsCard, $("assess-card")]) el.hidden = ts.pending;
 
   // Während der Rückfrage nur die Hinweise zur Aufnahme (nicht die vom Faktor abhängigen)
   const warnings = ts.pending ? p.warnings : [...p.warnings, ...metrics.warnings];
@@ -445,6 +487,7 @@ function renderResults() {
 
   renderComparison();
   renderMetrics();
+  renderAssessment();
   if (diagnoseEl.open) renderDiagnose();
 }
 
@@ -459,15 +502,22 @@ function renderMetrics() {
     const ev = EVIDENCE[def.evidence];
     let note = def.note;
     if (def.unit === "mm") {
-      note += ` (${s.crankSource === "input" ? "" : "angenommen: "}${num(s.crankLengthMm, 1)} mm)`;
+      note += ` (Kurbellänge ${num(s.crankLengthMm, 1)} mm)`;
     }
+    // Zielbereich + Bewertung nur für Metriken mit Zielbereich (sonst ⚪ Nur Info)
+    const e = assessment.evaluations[def.key];
+    const target = e ? `${rangeText(e.range)}${conditionText(def.key)}` : "–";
+    const rating = e
+      ? `<td class="rating ${e.level}">${RATING_LABEL[e.level]}${e.level === "in" || e.level === "none" ? "" : ` (${signed(e.deviation)})`}</td>`
+      : `<td class="rating">–</td>`;
     return `<tr><td>${def.label}</td><td class="num"><strong>${fmt(v.median)}</strong></td>` +
       `<td class="num">${fmt(v.iqr)}</td><td class="num">${v.n} / ${n}</td>` +
+      `<td class="num">${target}</td>${rating}` +
       `<td class="evidence">${ev.icon} ${ev.label}</td><td class="note">${note}</td></tr>`;
   }).join("");
   $("metrics-table").innerHTML = `
     <table class="metrics-table">
-      <thead><tr><th>Metrik</th><th>Median</th><th>IQR</th><th>Zyklen</th><th>Evidenz</th><th>Hinweis</th></tr></thead>
+      <thead><tr><th>Metrik</th><th>Median</th><th>IQR</th><th>Zyklen</th><th>Zielbereich</th><th>Bewertung</th><th>Evidenz</th><th>Hinweis</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
   // Diagramm erst zeichnen, wenn die Karte sichtbar ist (sonst hat das Canvas keine Breite)
@@ -481,6 +531,114 @@ function renderMetrics() {
     valueText: (v) => `Kniebeugung ${deg(v)}`,
     gapText: gapText(["hip", "knee", "ankle"], "Kniebeugung"),
   });
+}
+
+// --- Bewertung und Empfehlungen --------------------------------------------
+const RATING_LABEL = { in: "im Bereich", near: "knapp daneben", off: "deutlich daneben", none: "nicht messbar" };
+const STATUS_LABEL = {
+  now: "Jetzt ändern",
+  later: "Nach der Änderung neu messen",
+  ok: "Im Zielbereich",
+  okUncertain: "Im Rahmen der Messgenauigkeit ok",
+  unmeasurable: "Nicht messbar",
+  blocked: "Keine Empfehlung",
+};
+const rangeText = ([lo, hi]) => `${num(lo, 0)}–${num(hi, 0)}°`;
+const signed = (x) => `${x > 0 ? "+" : "−"}${num(Math.abs(x), 1)}°`;
+// Wovon der Zielbereich abhängt, z. B. „ (locker)“
+function conditionText(key) {
+  const by = TARGETS[key].by;
+  return by ? ` (${IN[by].options[assessment.inputs[by]]})` : "";
+}
+
+function renderAssessment() {
+  const A = assessment;
+  const u = CONFIG.assessment.uncertaintyDeg;
+  $("assess-inputs").textContent =
+    `Bewertet für: Ziel „${IN.goal.options[A.inputs.goal]}“ · Intensität „${IN.intensity.options[A.inputs.intensity]}“ · ` +
+    `Kurbellänge ${num(A.inputs.crankLengthMm, 1)} mm · Messunsicherheit ± ${num(u, 0)}°. Reihenfolge: eine Änderung, dann neu messen.`;
+  $("assess-blocked").innerHTML = A.blocked ? `<p class="msg warn">${A.blocked}</p>` : "";
+
+  $("recommendations").innerHTML = A.items.map((it, k) => {
+    const e = it.evaluation;
+    const ev = EVIDENCE[e.evidence];
+    let badge = STATUS_LABEL[it.status];
+    if (it.status === "now" && it.optional) badge += " – optional";
+    // Was ist zu tun? (bei „später“ nur als Ausblick)
+    let action = "";
+    if (it.action) {
+      action = it.status === "later"
+        ? `<p class="action">Danach prüfen: ${it.action}</p>`
+        : `<p class="action">${it.action}</p>`;
+    } else if (it.status === "ok") {
+      action = `<p class="action">Kein Handlungsbedarf.</p>`;
+    } else if (it.status === "okUncertain") {
+      action = `<p class="action">Abweichung ${signed(e.deviation)} ist nicht größer als die Messunsicherheit (± ${num(u, 0)}°) – keine Änderung empfohlen.</p>`;
+    } else if (it.status === "unmeasurable") {
+      action = `<p class="action">In diesem Video nicht messbar (Punkte fehlen).</p>`;
+    } else if (it.status === "blocked") {
+      action = `<p class="action">${RATING_LABEL[e.level]} (${signed(e.deviation)}), aber zu wenige Zyklen für eine Empfehlung.</p>`;
+    }
+    const unc = `± ${num(u, 0)}°` + (it.mm ? ` (≈ ± ${num(it.mm.uncertaintyMm, 0)} mm Sattelhöhe)` : "");
+    const value = e.value == null ? "–"
+      : `${num(e.value, 1)}° (IQR ${num(e.iqr, 1)}°, ${e.n} Zyklen)`;
+    const rating = RATING_LABEL[e.level] + (e.level === "near" || e.level === "off" ? ` (${signed(e.deviation)})` : "");
+    const details = [...it.details, e.note].map((d) => `<li>${d}</li>`).join("");
+    return `<li class="rec ${it.status}">
+      <h3><span>${k + 1}. ${it.areaLabel}</span><span class="badge">${badge}</span></h3>
+      ${action}
+      <dl>
+        <dt>${e.label}</dt><dd>${value}</dd>
+        <dt>Zielbereich</dt><dd>${rangeText(e.range)}${conditionText(e.key)}</dd>
+        <dt>Bewertung</dt><dd>${rating}</dd>
+        <dt>Messunsicherheit</dt><dd>${unc}</dd>
+        <dt>Quelle</dt><dd>${e.source}</dd>
+        <dt>Evidenz</dt><dd>${ev.icon} ${ev.label}</dd>
+      </dl>
+      <ul>${details}</ul>
+    </li>`;
+  }).join("");
+
+  $("fitting-json").textContent = fitting ? JSON.stringify(fitting, null, 2) : "";
+}
+
+// Fitting-Daten dieses Videos (Datenmodell siehe CLAUDE.md „Speichern & Vergleich“).
+// Noch nicht gespeichert – Speichern, Profile und Verlauf folgen in Meilenstein 7.
+function buildFitting() {
+  const p = processed, m = metrics, A = assessment;
+  const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
+  const values = {};
+  for (const { key } of SIDE_METRICS) {
+    const v = m.values[key];
+    values[key] = { median: r1(v.median), q1: r1(v.q1), q3: r1(v.q3), iqr: r1(v.iqr), n: v.n };
+  }
+  const view = {
+    bodySide: p.bodySide,
+    bodySideSource: p.facingSource,          // auto | manual | fallback
+    facing: p.facing,
+    timeScale: { factor: p.timeScale.factor, source: p.timeScale.source },
+    sampling: { ...analysis.sampling },
+    cycles: m.cycles.length,
+    cadenceRpm: r1(m.cadence.median),
+    metrics: values,
+    scale: { crankLengthMm: m.scale.crankLengthMm, approximate: true },
+    quality: { validRate: r1(p.quality.validRate * 100) },
+    warnings: [...p.warnings, ...m.warnings].map((w) => w.text),
+    manuallyCorrected: false,
+    evaluation: Object.fromEntries(Object.values(A.evaluations).map((e) =>
+      [e.key, { value: r1(e.value), range: e.range, level: e.level, deviation: r1(e.deviation) }])),
+    recommendations: A.items.map((it) => ({
+      area: it.area, status: it.status, action: it.action,
+      mm: it.mm && { totalMm: r1(it.mm.totalMm), stepMm: r1(it.mm.stepMm), uncertaintyMm: r1(it.mm.uncertaintyMm) },
+    })),
+  };
+  return {
+    date: new Date().toISOString(),
+    inputs: { ...A.inputs },
+    model: { ...analysis.model },
+    sideViews: { left: null, right: null, [p.bodySide]: view },
+    changesMade: "",                          // umgesetzte Änderungen (Freitext, ab Meilenstein 7)
+  };
 }
 
 // Diagnose: Knöchel-Höhe über die Zeit + Tabelle aller Umdrehungen mit Grund
@@ -514,7 +672,7 @@ function renderDiagnose() {
 function renderComparison() {
   const rows = runs.map((run) => {
     const p = processAnalysis(run, CONFIG, overrides());
-    const m = computeSideMetrics(p, CONFIG);
+    const m = computeSideMetrics(p, CONFIG, { crankLengthMm: assessment.inputs.crankLengthMm });
     const k = m.values.kneeFlexionUT;
     const t = run.timing;
     return `<tr><td>${run.model.model}</td><td>${run.model.delegate}</td><td>${num(run.fps, run.fps % 1 ? 2 : 0)}</td>` +

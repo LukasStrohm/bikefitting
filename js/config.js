@@ -1,4 +1,4 @@
-// Zentrale Konfiguration: Modell, Schwellen, später alle Zielbereiche + Quellen.
+// Zentrale Konfiguration: Modell, Schwellen, Zielbereiche + Quellen.
 // Nichts davon im restlichen Code hart verdrahten!
 
 export const CONFIG = {
@@ -63,8 +63,34 @@ export const CONFIG = {
     // Werte über einen ganzen Zyklus (Min/Max/Median) nur, wenn so viele Frames die nötigen Punkte haben
     minCycleCoverage: 0.8,
     // Maßstab px -> mm: Durchmesser der Knöchel-Bahn ≈ 2 × Kurbellänge (Näherung).
-    // Bis zur Eingabe der Kurbellänge (Meilenstein 4) wird dieser Wert angenommen.
+    // Standardwert der Eingabe „Kurbellänge“
     crankLengthDefaultMm: 172.5,
+  },
+
+  // Eingaben zum Fitting (Karte 1). Auch nach der Analyse änderbar.
+  inputs: {
+    crankLength: { minMm: 150, maxMm: 185, stepMm: 2.5 },   // Standard: metrics.crankLengthDefaultMm
+    goal: {
+      default: "sport",
+      options: { comfort: "Komfort / Langstrecke", sport: "Sportlich" },
+    },
+    intensity: {
+      default: "easy",
+      options: { easy: "locker", brisk: "zügig" },
+    },
+  },
+
+  // Bewertung und Empfehlungen
+  assessment: {
+    // Messunsicherheit der Winkel (Video + Pose-Modell). Abweichung vom Zielbereich bis hierhin
+    // = „knapp daneben, im Rahmen der Messgenauigkeit ok“, darüber = „deutlich daneben“ -> Empfehlung
+    uncertaintyDeg: 5,
+    maxStepMm: 10,         // Sattelhöhe: höchstens so viel pro Schritt, danach neu messen
+    ruleStepMm: 5,         // feste Schrittweite bei Faustregeln (Sattelversatz, Lenker)
+    // Weniger ausgewertete Zyklen als cycles.minCycles -> keine Empfehlung
+    // 🟠 Faustregel: Fußspitze am UT stärker als das nach unten gestreckt -> Hinweis bei der Sattelhöhe
+    // (Kniewinkel hängt dann stark von der Fußhaltung ab)
+    footExtensionWarnDeg: 35,
   },
 
   // Zeitlupe + Tempowechsel. Die Videodatei sagt nicht, ob sie gestreckt ist –
@@ -122,15 +148,15 @@ export const EVIDENCE = {
   info:  { icon: "⚪", label: "Nur Info" },
 };
 
-// Seitliche Metriken in Anzeige-Reihenfolge. evidence = aktuelle Einstufung in der Tabelle.
-// Bis Meilenstein 4 (Bewertung mit Zielbereichen) ist alles „info“.
+// Seitliche Metriken in Anzeige-Reihenfolge. evidence = Einstufung (siehe EVIDENCE);
+// Zielbereiche für die bewerteten Metriken stehen in TARGETS.
 // Vorzeichen-Konventionen gelten unabhängig von der Fahrtrichtung im Bild.
 export const SIDE_METRICS = [
-  { key: "kneeFlexionUT", label: "Kniebeugung am UT", unit: "°", evidence: "info",
-    note: "180° − Winkel Hüfte–Knie–Knöchel; 0° = Bein gestreckt" },
-  { key: "hipAngleOT", label: "Hüftwinkel am OT", unit: "°", evidence: "info",
+  { key: "kneeFlexionUT", label: "Kniebeugung am UT", unit: "°", evidence: "study",
+    note: "180° − Winkel Hüfte–Knie–Knöchel; 0° = Bein gestreckt; dynamisch beim Treten gemessen" },
+  { key: "hipAngleOT", label: "Hüftwinkel am OT", unit: "°", evidence: "rule",
     note: "Winkel Schulter–Hüfte–Knie, kleinster Wert je Umdrehung" },
-  { key: "backAngle", label: "Rückenwinkel", unit: "°", evidence: "info",
+  { key: "backAngle", label: "Rückenwinkel", unit: "°", evidence: "rule",
     note: "Linie Hüfte–Schulter zur Waagerechten; 0° = flach, 90° = aufrecht" },
   { key: "shoulderAngle", label: "Schulterwinkel", unit: "°", evidence: "info",
     note: "Winkel Hüfte–Schulter–Ellbogen" },
@@ -148,6 +174,39 @@ export const SIDE_METRICS = [
     note: "bei 3 Uhr, waagerecht; positiv = Knie vorne. Ersatz für KOPS (Knöchel statt Pedalachse), " +
       "keine biomechanische Grundlage; Maßstab über die Kurbellänge" },
 ];
+
+// Bereiche der Empfehlungen, in dieser Reihenfolge umsetzen (je Bereich genau eine Metrik in TARGETS)
+export const AREAS = [
+  { key: "saddleHeight", label: "Sattelhöhe" },
+  { key: "saddleSetback", label: "Sattelversatz" },
+  { key: "reachDrop", label: "Reach & Drop (Lenker)" },
+];
+
+// Zielbereiche der bewerteten Metriken. Entweder range (fest) oder by + ranges
+// (abhängig von einer Eingabe: intensity = Intensität beim Filmen, goal = Ziel).
+// Evidenz-Label: SIDE_METRICS[...].evidence
+export const TARGETS = {
+  kneeFlexionUT: {
+    area: "saddleHeight",
+    by: "intensity",
+    ranges: { easy: [33, 43], brisk: [30, 40] },
+    source: "Millour et al. 2019 (Review); Ferrer-Roca et al.",
+    note: "Dynamische Werte beim Treten. Statische Werte (Holmes 25–35°) gelten nicht für die Videomessung.",
+  },
+  hipAngleOT: {
+    area: "saddleSetback",
+    range: [55, 65],
+    source: "Burt 2014; Fitter-Erfahrung (Straße)",
+    note: "Sattelversatz beeinflusst auch Hüft- und Rückenwinkel (Review Husband et al. 2024).",
+  },
+  backAngle: {
+    area: "reachDrop",
+    by: "goal",
+    ranges: { sport: [30, 45], comfort: [50, 60] },
+    source: "Pruitt & Matheny 2006; Fitter-Erfahrung",
+    note: "Stark abhängig von Vorliebe und Beweglichkeit.",
+  },
+};
 
 // Deutsche Bezeichnungen der Punkte für die UI
 export const POINT_LABELS = {

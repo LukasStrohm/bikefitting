@@ -185,3 +185,35 @@ tr.rejected td:last-child { color: #8a4b1f; }
 .metrics-table td.note { text-align: left; color: #555; font-size: 0.85rem; }
 .metrics-table td.evidence { white-space: nowrap; text-align: left; }
 .metrics-table td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Eingaben zum Fitting */
+fieldset.inputs { border: 1px solid #e3e5e8; border-radius: 6px; padding: 0.4rem 0.8rem 0.2rem; margin: 0.6rem 0; }
+fieldset.inputs legend { font-weight: 600; padding: 0 0.3rem; }
+input[type="number"] { font: inherit; width: 6rem; padding: 0.2rem 0.4rem; }
+input[aria-invalid="true"] { border: 2px solid #e0a800; }
+.field-error { color: #7a5a00; font-size: 0.85rem; }
+
+/* Bewertung in der Metrik-Tabelle: Status nie nur über Farbe, immer mit Text */
+.rating { white-space: nowrap; text-align: left; }
+.rating.in   { color: #1e6b34; }
+.rating.near { color: #555; }
+.rating.off  { color: #7a5a00; font-weight: 600; }
+
+/* Empfehlungen */
+#assess-card .disclaimer { margin-bottom: 0.6rem; }
+.recommendations { list-style: none; padding: 0; margin: 0; }
+.rec { border: 1px solid #e3e5e8; border-left-width: 4px; border-radius: 6px; padding: 0.6rem 0.8rem; margin: 0.6rem 0; }
+.rec.now   { border-left-color: #e0a800; background: #fffbf0; }
+.rec.later { border-left-color: #b8c0cc; }
+.rec.ok, .rec.okUncertain { border-left-color: #1e8e3e; }
+.rec.blocked, .rec.unmeasurable { border-left-color: #b8c0cc; color: #555; }
+.rec h3 { margin: 0 0 0.3rem; display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: baseline; }
+.rec .badge { font-size: 0.8rem; font-weight: 600; padding: 0.1rem 0.5rem; border-radius: 999px; background: #eef0f3; color: #333; }
+.rec.now .badge { background: #e0a800; color: #1d1f23; }
+.rec .action { font-weight: 600; margin: 0.2rem 0 0.4rem; }
+.rec.later .action { font-weight: 400; color: #555; }
+.rec dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.1rem 0.8rem; margin: 0.3rem 0; font-size: 0.9rem; }
+.rec dt { color: #555; }
+.rec dd { margin: 0; }
+.rec ul { margin: 0.3rem 0 0; padding-left: 1.2rem; font-size: 0.9rem; }
+.fitting-preview pre { background: #f4f5f7; padding: 0.6rem; border-radius: 6px; font-size: 0.8rem; max-height: 20rem; overflow: auto; }

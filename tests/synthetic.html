@@ -33,6 +33,7 @@
 import { CONFIG, SIDE_METRICS } from "../js/config.js";
 import { processAnalysis, frameRateFromTimes, chooseSampleFps, suggestSlowFactor } from "../js/analysis.js";
 import { computeSideMetrics } from "../js/metrics.js";
+import { assess } from "../js/recommend.js";
 
 // ---------------------------------------------------------------------------
 // Künstliche Daten
@@ -55,37 +56,44 @@ const rad = (d) => (d * Math.PI) / 180;
 const polar = (p, dirDeg, len) => ({ x: p.x + len * Math.cos(rad(dirDeg)), y: p.y + len * Math.sin(rad(dirDeg)) });
 const dirOf = (from, to) => (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI;
 
-// Oberkörper fest: Rücken 40° über der Waagerechten nach vorne, Schulterwinkel 90°, Ellbogen 150°
-const SHOULDER_PT = polar(HIP, 180 + BACK, TORSO);                     // vorne oben
-const ELBOW_PT = polar(SHOULDER_PT, BACK + SHOULDER, UPPER_ARM);       // Richtung Schulter->Hüfte = BACK
-const WRIST_PT = polar(ELBOW_PT, BACK + SHOULDER + 180 - ELBOW, FOREARM);
-const NOSE_PT = polar(SHOULDER_PT, 180 + BACK, 100);
-
-// Wahre Lage aller Punkte bei Kurbelphase ph (Fahrt nach links, ohne Störungen).
+// Testperson mit wählbarer Hüftposition (Sattelhöhe/-versatz) und Rückenwinkel.
+// Oberkörper fest: Rücken `back` Grad über der Waagerechten nach vorne, Schulterwinkel 90°, Ellbogen 150°.
+// Ergebnis: geom(ph) = wahre Lage aller Punkte bei Kurbelphase ph (Fahrt nach links, ohne Störungen).
 // Phase 0 = vorne (3 Uhr), steigt beim Treten.
-function geom(ph) {
-  const ankle = { x: CENTER.x - R * Math.cos(ph), y: CENTER.y + R * Math.sin(ph) };
-  // Knie per Kosinussatz (Ober- und Unterschenkel je L), Knie zeigt nach vorne
-  const dx = ankle.x - HIP.x, dy = ankle.y - HIP.y, d = Math.hypot(dx, dy);
-  const a = Math.acos(d / (2 * L)), base = Math.atan2(dy, dx);
-  const knee = { x: HIP.x + L * Math.cos(base + a), y: HIP.y + L * Math.sin(base + a) };
-  // Sprunggelenk: Fuß um ANKLE_MID ± ANKLE_AMP gegen den Unterschenkel gedreht, nach vorne
-  const ankleAngle = ANKLE_MID + ANKLE_AMP * Math.sin(ph);
-  const footDir = dirOf(ankle, knee) - ankleAngle;
-  return {
-    hip: HIP, knee, ankle, shoulder: SHOULDER_PT, elbow: ELBOW_PT, wrist: WRIST_PT, nose: NOSE_PT,
-    toe: polar(ankle, footDir, TOE_LEN), heel: polar(ankle, footDir + 180, HEEL_LEN), footDir,
+function makePerson({ hip = HIP, back = BACK } = {}) {
+  const shoulderPt = polar(hip, 180 + back, TORSO);                     // vorne oben
+  const elbowPt = polar(shoulderPt, back + SHOULDER, UPPER_ARM);        // Richtung Schulter->Hüfte = back
+  const wristPt = polar(elbowPt, back + SHOULDER + 180 - ELBOW, FOREARM);
+  const nosePt = polar(shoulderPt, 180 + back, 100);
+  const geomFn = (ph) => {
+    const ankle = { x: CENTER.x - R * Math.cos(ph), y: CENTER.y + R * Math.sin(ph) };
+    // Knie per Kosinussatz (Ober- und Unterschenkel je L), Knie zeigt nach vorne
+    const dx = ankle.x - hip.x, dy = ankle.y - hip.y, d = Math.hypot(dx, dy);
+    const a = Math.acos(d / (2 * L)), base = Math.atan2(dy, dx);
+    const knee = { x: hip.x + L * Math.cos(base + a), y: hip.y + L * Math.sin(base + a) };
+    // Sprunggelenk: Fuß um ANKLE_MID ± ANKLE_AMP gegen den Unterschenkel gedreht, nach vorne
+    const ankleAngle = ANKLE_MID + ANKLE_AMP * Math.sin(ph);
+    const footDir = dirOf(ankle, knee) - ankleAngle;
+    return {
+      hip, knee, ankle, shoulder: shoulderPt, elbow: elbowPt, wrist: wristPt, nose: nosePt,
+      toe: polar(ankle, footDir, TOE_LEN), heel: polar(ankle, footDir + 180, HEEL_LEN), footDir,
+    };
   };
+  geomFn.hip = hip;
+  geomFn.back = back;
+  return geomFn;
 }
+const geom = makePerson();   // Standard-Testperson
 
 // fps: Abtastrate in Bildern pro Sekunde Videozeit (Standard 30); rpm: echte Trittfrequenz.
 // mirror: Bild gespiegelt -> Fahrt nach rechts, kameranah ist dann die rechte Körperseite.
 // tweak(i, near): optionaler Eingriff in die kameranahen Punkte von Frame i (z. B. Confidence senken)
-function makeAnalysis(videoSeconds, videoToReal, fps = FPS, rpm = RPM, mirror = false, tweak = null) {
+// person: Geometrie aus makePerson (Standard: geom)
+function makeAnalysis(videoSeconds, videoToReal, fps = FPS, rpm = RPM, mirror = false, tweak = null, person = geom) {
   const raw = [];
   const mx = (p) => (mirror ? { x: SCENE_W - p.x, y: p.y } : p);
   for (let i = 0; i < Math.round(videoSeconds * fps); i++) {
-    const g = geom(phaseAt(i, fps, videoToReal, rpm));
+    const g = person(phaseAt(i, fps, videoToReal, rpm));
     let toe = g.toe;
     if (i % 50 === 7) toe = { x: g.heel.x + 40, y: g.heel.y };   // Fußspitze hinter Ferse
     if (i % 50 === 23) toe = polar(g.ankle, g.footDir, 400);    // Fuß viel zu lang
@@ -341,6 +349,164 @@ try {
   check("Bildrate unbekannt → Standard", `${CONFIG.analysis.defaultFps} (default)`, `${sNone.fps} (${sNone.source})`, sNone.fps === CONFIG.analysis.defaultFps && sNone.source === "default");
   const sMan = chooseSampleFps(60, 30, CONFIG.analysis);
   check("Überschreibung 30 bei 60-fps-Video", "30 (manual)", `${sMan.fps} (${sMan.source})`, sMan.fps === 30 && sMan.source === "manual");
+
+  // -------------------------------------------------------------------------
+  // Bewertung und Empfehlungen (Meilenstein 4)
+  // Erwartungen aus der wahren Geometrie: Hüfte–Knöchel am UT = 2L·cos(Kniebeugung/2)
+  // (Ober- = Unterschenkel = L), px -> mm über Kurbelradius R ≙ Kurbellänge.
+  // -------------------------------------------------------------------------
+  const DEFAULT_IN = { crankLengthMm: CONFIG.metrics.crankLengthDefaultMm, goal: "sport", intensity: "easy" };
+  const U = CONFIG.assessment.uncertaintyDeg, MAX_STEP = CONFIG.assessment.maxStepMm;
+  const trueFlex = (person) => {
+    const d = Math.hypot(CENTER.x - person.hip.x, CENTER.y + R - person.hip.y);
+    return 180 - (Math.acos((2 * L * L - d * d) / (2 * L * L)) * 180) / Math.PI;
+  };
+  const trueHipMin = (person) => {
+    let h = Infinity;
+    for (let k = 0; k < 3600; k++) { const g = person((2 * Math.PI * k) / 3600); h = Math.min(h, angle3(g.shoulder, g.hip, g.knee)); }
+    return h;
+  };
+  const cosHalf = (f) => Math.cos(rad(f / 2));
+  // Sattel-Änderung in mm (positiv = höher), damit die Kniebeugung von `now` auf `target` geht
+  const expectedSaddleMm = (now, target, crank) => 2 * L * (cosHalf(target) - cosHalf(now)) * crank / R;
+  const expectedUncMm = (now, crank) => Math.abs(2 * L * (cosHalf(now - U) - cosHalf(now + U))) / 2 * crank / R;
+  const mid = (r) => (r[0] + r[1]) / 2;
+  // Hüfte auf einem Kreis um den Knöchel am UT: gleiche Kniebeugung wie die Standardperson,
+  // aber weiter vorne (alpha klein) oder weiter hinten (alpha groß) -> anderer Hüftwinkel
+  const d0 = Math.hypot(CENTER.x - HIP.x, CENTER.y + R - HIP.y);
+  const hipAt = (alphaDeg) => ({ x: CENTER.x + d0 * Math.sin(rad(alphaDeg)), y: CENTER.y + R - d0 * Math.cos(rad(alphaDeg)) });
+
+  function runAssess(person, inputs = {}, seconds = 20, mirror = false) {
+    const IN = { ...DEFAULT_IN, ...inputs };
+    const p = processAnalysis(makeAnalysis(seconds, (t) => t, FPS, RPM, mirror, null, person), CONFIG);
+    const m = computeSideMetrics(p, CONFIG, { crankLengthMm: IN.crankLengthMm });
+    return { p, m, A: assess(m, IN, CONFIG) };
+  }
+  const item = (A, area) => A.items.find((it) => it.area === area);
+  const statuses = (A) => A.items.map((it) => `${it.area}: ${it.status}`).join(", ");
+  const mmText = (x) => (x == null ? "–" : `${x.toFixed(1)} mm`);
+
+  section("L1: Standardperson, alles im Bereich (sportlich, locker) → keine Empfehlung");
+  const L1 = runAssess(geom);
+  check("Kniebeugung UT im Bereich 33–43°", `${f1(trueFlex(geom))}° → im Bereich`,
+    `${f1(L1.A.evaluations.kneeFlexionUT.value)}° → ${L1.A.evaluations.kneeFlexionUT.level}`, L1.A.evaluations.kneeFlexionUT.level === "in");
+  check("Hüftwinkel OT im Bereich 55–65°", `${f1(trueHipMin(geom))}° → im Bereich`,
+    `${f1(L1.A.evaluations.hipAngleOT.value)}° → ${L1.A.evaluations.hipAngleOT.level}`, L1.A.evaluations.hipAngleOT.level === "in");
+  check("Rückenwinkel im Bereich 30–45° (sportlich)", "40° → im Bereich",
+    `${f1(L1.A.evaluations.backAngle.value)}° → ${L1.A.evaluations.backAngle.level}`, L1.A.evaluations.backAngle.level === "in");
+  check("Keine einzige Empfehlung", "alle ok", statuses(L1.A), L1.A.items.every((it) => it.status === "ok" && !it.action));
+
+  section("L2: Sattel zu hoch (Hüfte 20 px höher) → tiefer, erster Schritt 10 mm");
+  const pHigh = makePerson({ hip: { x: HIP.x, y: HIP.y - 20 } });
+  const L2 = runAssess(pHigh);
+  const s2 = item(L2.A, "saddleHeight");
+  const exp2 = expectedSaddleMm(trueFlex(pHigh), mid([33, 43]), DEFAULT_IN.crankLengthMm);
+  check("Kniebeugung deutlich zu klein", `${f1(trueFlex(pHigh))}° → off`, `${f1(s2.evaluation.value)}° → ${s2.evaluation.level}`, s2.evaluation.level === "off");
+  check("Status Sattelhöhe", "now", s2.status, s2.status === "now");
+  check("Richtung", "tiefer", s2.action, /tiefer/.test(s2.action ?? ""));
+  check("Gesamtänderung (bis 38°)", `${mmText(exp2)} ± 2`, mmText(s2.mm?.totalMm), near(s2.mm?.totalMm, exp2, 2));
+  check("Erster Schritt begrenzt", `${-MAX_STEP} mm`, mmText(s2.mm?.stepMm), s2.mm?.stepMm === -MAX_STEP);
+  const unc2 = expectedUncMm(trueFlex(pHigh), DEFAULT_IN.crankLengthMm);
+  check("Unsicherheit in mm (aus ±5°)", `${mmText(unc2)} ± 0,5`, mmText(s2.mm?.uncertaintyMm), near(s2.mm?.uncertaintyMm, unc2, 0.5));
+  check("Sonst keine Änderung", "nur Sattelhöhe", statuses(L2.A), L2.A.items.filter((it) => it.action).length === 1);
+
+  section("L3: Sattel zu tief (Hüfte 30 px tiefer) → höher");
+  const pLow = makePerson({ hip: { x: HIP.x, y: HIP.y + 30 } });
+  const L3 = runAssess(pLow);
+  const s3 = item(L3.A, "saddleHeight");
+  const exp3 = expectedSaddleMm(trueFlex(pLow), mid([33, 43]), DEFAULT_IN.crankLengthMm);
+  check("Kniebeugung deutlich zu groß", `${f1(trueFlex(pLow))}° → off`, `${f1(s3.evaluation.value)}° → ${s3.evaluation.level}`, s3.evaluation.level === "off");
+  check("Status / Richtung", "now, höher", `${s3.status}, ${s3.action}`, s3.status === "now" && /höher/.test(s3.action ?? ""));
+  check("Gesamtänderung (bis 38°)", `${mmText(exp3)} ± 2`, mmText(s3.mm?.totalMm), near(s3.mm?.totalMm, exp3, 2));
+  check("Erster Schritt begrenzt", `+${MAX_STEP} mm`, mmText(s3.mm?.stepMm), s3.mm?.stepMm === MAX_STEP);
+  const h3 = item(L3.A, "saddleSetback");
+  check("Hüftwinkel knapp unter 55° → im Rahmen der Messgenauigkeit, keine Empfehlung",
+    `${f1(trueHipMin(pLow))}° → okUncertain`, `${f1(h3.evaluation.value)}° → ${h3.status}`, h3.status === "okUncertain" && !h3.action);
+
+  section("L4: knapp daneben (Kniebeugung ca. 31°)");
+  const pNear = makePerson({ hip: { x: HIP.x, y: HIP.y - 8 } });
+  const L4 = runAssess(pNear);
+  const s4 = item(L4.A, "saddleHeight");
+  check("Locker (33–43°): knapp daneben, keine Empfehlung", `${f1(trueFlex(pNear))}° → okUncertain`,
+    `${f1(s4.evaluation.value)}° → ${s4.status}`, s4.evaluation.level === "near" && s4.status === "okUncertain" && !s4.action);
+  const L4b = runAssess(pNear, { intensity: "brisk" });
+  const s4b = item(L4b.A, "saddleHeight");
+  check("Zügig (30–40°): im Bereich", "ok", `${s4b.evaluation.range.join("–")}°: ${s4b.status}`, s4b.status === "ok");
+
+  section("L5: Intensität zügig → Zielbereich 30–40°, Mitte 35°");
+  const L5 = runAssess(pLow, { intensity: "brisk" });
+  const s5 = item(L5.A, "saddleHeight");
+  const exp5 = expectedSaddleMm(trueFlex(pLow), mid([30, 40]), DEFAULT_IN.crankLengthMm);
+  check("Zielbereich", "30–40", s5.evaluation.range.join("–"), s5.evaluation.range.join("–") === "30–40");
+  check("Gesamtänderung (bis 35°)", `${mmText(exp5)} ± 2`, mmText(s5.mm?.totalMm), near(s5.mm?.totalMm, exp5, 2));
+  check("Mehr als bei „locker“", `> ${mmText(s3.mm?.totalMm)}`, mmText(s5.mm?.totalMm), s5.mm?.totalMm > s3.mm?.totalMm);
+
+  section("L6: Kurbellänge 165 mm → mm-Angaben skalieren mit");
+  const L6 = runAssess(pHigh, { crankLengthMm: 165 });
+  const s6 = item(L6.A, "saddleHeight");
+  const exp6 = expectedSaddleMm(trueFlex(pHigh), mid([33, 43]), 165);
+  check("Gesamtänderung", `${mmText(exp6)} ± 2`, mmText(s6.mm?.totalMm), near(s6.mm?.totalMm, exp6, 2));
+  check("Verhältnis zu 172,5 mm", (165 / 172.5).toFixed(3), (s6.mm.totalMm / s2.mm.totalMm).toFixed(3),
+    near(s6.mm.totalMm / s2.mm.totalMm, 165 / 172.5, 0.002));
+
+  section("L7: Sattel weit hinten (gleiche Kniebeugung) → Hüftwinkel eng → Sattel nach vorne");
+  const pBack = makePerson({ hip: hipAt(25) });
+  const L7 = runAssess(pBack);
+  const h7 = item(L7.A, "saddleSetback");
+  check("Sattelhöhe trotzdem ok", "ok", item(L7.A, "saddleHeight").status, item(L7.A, "saddleHeight").status === "ok");
+  check("Hüftwinkel deutlich zu eng", `${f1(trueHipMin(pBack))}° → off`, `${f1(h7.evaluation.value)}° → ${h7.evaluation.level}`, h7.evaluation.level === "off");
+  check("Status / Richtung", `now, ${CONFIG.assessment.ruleStepMm} mm nach vorne`, `${h7.status}, ${h7.action}`,
+    h7.status === "now" && h7.action === `Sattel ca. ${CONFIG.assessment.ruleStepMm} mm nach vorne`);
+  check("Hinweis effektive Sattelhöhe", "vorhanden", h7.details.some((d) => d.includes("effektive Sattelhöhe")) ? "vorhanden" : "fehlt",
+    h7.details.some((d) => d.includes("effektive Sattelhöhe")));
+  check("Hinweis „zu tiefer Sattel oder Lenker“", "vorhanden", h7.details.some((d) => d.includes("zu tiefen Sattel")) ? "vorhanden" : "fehlt",
+    h7.details.some((d) => d.includes("zu tiefen Sattel")));
+
+  section("L8: Sattel weit vorne (gleiche Kniebeugung) → Hüftwinkel offen → Sattel nach hinten");
+  const pFwd = makePerson({ hip: hipAt(0) });
+  const L8 = runAssess(pFwd);
+  const h8 = item(L8.A, "saddleSetback");
+  check("Hüftwinkel deutlich zu offen", `${f1(trueHipMin(pFwd))}° → off`, `${f1(h8.evaluation.value)}° → ${h8.evaluation.level}`, h8.evaluation.level === "off");
+  check("Status / Richtung", "now, nach hinten", `${h8.status}, ${h8.action}`, h8.status === "now" && /nach hinten/.test(h8.action ?? ""));
+  check("Kein Hinweis „zu tiefer Sattel“ (nur bei engem Hüftwinkel)", "fehlt",
+    h8.details.some((d) => d.includes("zu tiefen Sattel")) ? "vorhanden" : "fehlt", !h8.details.some((d) => d.includes("zu tiefen Sattel")));
+
+  section("L9: Rücken 40° bei Ziel Komfort (50–60°) → nur als Option formuliert");
+  const L9 = runAssess(geom, { goal: "comfort" });
+  const r9 = item(L9.A, "reachDrop");
+  check("Rückenwinkel deutlich daneben", "off (−10°)", `${r9.evaluation.level} (${f1(r9.evaluation.deviation)}°)`, r9.evaluation.level === "off");
+  check("Status: jetzt, optional", "now, optional", `${r9.status}, ${r9.optional ? "optional" : "Pflicht"}`, r9.status === "now" && r9.optional);
+  check("Formulierung als Option", "„Haltung eher sportlich. Wenn du es komfortabler willst: Lenker … höher oder näher“", r9.action,
+    /^Haltung eher sportlich\. Wenn du es komfortabler willst: Lenker etwas höher oder näher/.test(r9.action ?? ""));
+  check("Bei Ziel sportlich keine Empfehlung", "ok", item(L1.A, "reachDrop").status, item(L1.A, "reachDrop").status === "ok");
+
+  section("L10: Rücken 55° bei Ziel sportlich (30–45°) → Option „sportlicher“");
+  const pUp = makePerson({ hip: hipAt(25), back: 55 });
+  const L10 = runAssess(pUp);
+  const r10 = item(L10.A, "reachDrop");
+  check("Sattelversatz im Bereich", `${f1(trueHipMin(pUp))}° → ok`, item(L10.A, "saddleSetback").status, item(L10.A, "saddleSetback").status === "ok");
+  check("Formulierung", "„Haltung eher aufrecht. Wenn du es sportlicher willst: … tiefer oder weiter weg“", `${r10.status}: ${r10.action}`,
+    r10.status === "now" && /^Haltung eher aufrecht\. Wenn du es sportlicher willst: Lenker etwas tiefer oder weiter weg/.test(r10.action ?? ""));
+
+  section("L11: Sattel zu tief + Ziel Komfort → nur Sattelhöhe „jetzt“, Lenker „nach der Änderung neu messen“");
+  const L11 = runAssess(pLow, { goal: "comfort" });
+  check("Status je Bereich", "saddleHeight: now, saddleSetback: okUncertain, reachDrop: later", statuses(L11.A),
+    statuses(L11.A) === "saddleHeight: now, saddleSetback: okUncertain, reachDrop: later");
+  check("Genau ein „Jetzt ändern“", 1, L11.A.items.filter((it) => it.status === "now").length,
+    L11.A.items.filter((it) => it.status === "now").length === 1);
+
+  section("L12: zu wenige Zyklen (3 s Video) → keine Empfehlung");
+  const L12 = runAssess(pHigh, {}, 3);
+  const s12 = item(L12.A, "saddleHeight");
+  check("Zyklen", `< ${CONFIG.cycles.minCycles}`, L12.m.cycles.length, L12.m.cycles.length < CONFIG.cycles.minCycles);
+  check("Hinweis statt Empfehlung", "blocked, keine Aktion", `${s12.status}, ${s12.action ?? "keine Aktion"}`,
+    s12.status === "blocked" && !s12.action && L12.A.blocked);
+
+  section("L13: Sattel zu hoch, gespiegelt (Fahrt nach rechts) → gleiche Empfehlung");
+  const L13 = runAssess(pHigh, {}, 20, true);
+  const s13 = item(L13.A, "saddleHeight");
+  check("Körperseite / Aktion", `right, ${s2.action}`, `${L13.p.bodySide}, ${s13.action}`, L13.p.bodySide === "right" && s13.action === s2.action);
+  check("Gesamtänderung gleich wie L2", mmText(s2.mm.totalMm), mmText(s13.mm?.totalMm), near(s13.mm?.totalMm, s2.mm.totalMm, 0.05));
 } catch (e) {
   check("Test ohne Absturz", "kein Fehler", e.message, false);
   console.error(e);

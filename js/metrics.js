@@ -168,6 +168,20 @@ function pxPerMm(ankle, cycles, crankLengthMm) {
   return m ? m / crankLengthMm : null;
 }
 
+// Ober- und Unterschenkellänge in px: Median der Abstände Hüfte–Knie und Knie–Knöchel
+// über alle Frames der ausgewerteten Zyklen (Modellpunkte, nicht anatomische Landmarken)
+function segmentLengths(P, cycles) {
+  const thigh = [], shank = [];
+  for (const c of cycles) {
+    for (let i = c.start; i < c.end; i++) {
+      const h = P.hip[i], k = P.knee[i], a = P.ankle[i];
+      if (h && k) thigh.push(Math.hypot(h.x - k.x, h.y - k.y));
+      if (k && a) shank.push(Math.hypot(k.x - a.x, k.y - a.y));
+    }
+  }
+  return { thighPx: median(thigh), shankPx: median(shank) };
+}
+
 // Lage eines Extremwerts zwischen zwei Frames: Parabel durch drei Nachbarwerte.
 // Ergebnis: Versatz in Frames relativ zum mittleren Wert (−0,5 … +0,5)
 function peakOffset(v0, v1, v2) {
@@ -233,6 +247,7 @@ export function computeSideMetrics(processed, config, opts = {}) {
   const crankLengthMm = opts.crankLengthMm ?? config.metrics.crankLengthDefaultMm;
   const scale = pxPerMm(P.ankle, cycles, crankLengthMm);
   for (const c of cycles) c.values = cycleValues(P, c, dir, scale, config.metrics.minCycleCoverage);
+  const segments = segmentLengths(P, cycles);
 
   // Median + IQR je Metrik über die Zyklen, in denen sie messbar war
   const values = {};
@@ -264,6 +279,7 @@ export function computeSideMetrics(processed, config, opts = {}) {
     values,            // je Metrik {n, median, q1, q3, iqr}
     kneeSeries,        // Kniebeugung je Frame (null = nicht messbar)
     scale: { pxPerMm: scale, crankLengthMm, crankSource: opts.crankLengthMm ? "input" : "default" },
+    segments,          // Ober-/Unterschenkellänge in px (für die Sattelhöhe in mm)
     warnings,
   };
 }
