@@ -22,12 +22,23 @@ const M = { left: 64, right: 16, top: 28, bottom: 40 };  // Ränder in CSS-Pixel
 //   axis: "deg" (Achse in Grad) | {top, bottom} (nur Beschriftung oben/unten, z. B. Pixel ohne Maßstab)
 //   valueText: (v) => Text für den Tooltip, oder null
 //   gapText: (i) => Text für Frame i, wenn dort kein Wert vorliegt (welcher Punkt fehlt, warum), oder null
-//   minRevolutionPx: Mindestbreite einer Umdrehung (px); maxCanvasPx: größte Canvas-Breite in Gerätepixeln
+//   minRevolutionPx: Mindestbreite einer Umdrehung (px); maxCanvasPx: größte Canvas-Breite in Gerätepixeln;
+//   maxCanvasArea: größte Canvas-Fläche in Gerätepixeln
 // }
 // Aufbau im HTML (siehe index.html):
 //   .chart-wrap > .chart-scroll > canvas.time-chart   (scrollt waagerecht, wenn das Diagramm breiter ist)
 //              > canvas.chart-axis                    (y-Achse, bleibt beim Scrollen stehen)
 //              > .chart-tooltip, .scroll-hint
+// Canvas-Größe in Gerätepixeln für cssW × cssH CSS-Pixel bei Pixeldichte dpr.
+// Volle Schärfe (dpr), außer das Canvas würde zu groß: höchstens maxWidth Gerätepixel breit und
+// höchstens maxArea Gerätepixel Fläche (iOS Safari: ca. 16,7 MP). Dann wird die Dichte für beide
+// Richtungen gleich reduziert (Seitenverhältnis bleibt). Abrunden, damit die Grenzen sicher halten.
+export function canvasPixels(cssW, cssH, dpr, maxWidth = Infinity, maxArea = Infinity) {
+  const scale = Math.min(dpr, maxWidth / cssW, Math.sqrt(maxArea / (cssW * cssH)));
+  // + 1e-9: Rundungsfehler (z. B. 16383,9999…) nicht zu einem Pixel weniger abrunden
+  return { width: Math.floor(cssW * scale + 1e-9), height: Math.floor(cssH * scale + 1e-9), scale };
+}
+
 // Gibt eine Funktion zurück, die das Diagramm neu zeichnet (z. B. bei Größenänderung).
 export function createTimeChart(canvas, tooltip, data) {
   const ctx = canvas.getContext("2d");
@@ -77,12 +88,12 @@ export function createTimeChart(canvas, tooltip, data) {
     const scrollable = width > scroller.clientWidth + 1;
     if (hint) hint.hidden = !scrollable;
     // Schärfe auf hochauflösenden Displays: intern in Gerätepixeln zeichnen
-    // (bei sehr breiten Diagrammen begrenzt durch die maximale Canvas-Größe des Browsers)
-    const dpr = Math.min(window.devicePixelRatio || 1, (data.maxCanvasPx ?? Infinity) / width);
+    // (bei sehr großen Diagrammen begrenzt durch Breite und Fläche, die der Browser erlaubt)
     W = width;
     H = canvas.clientHeight;
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
+    const px = canvasPixels(W, H, window.devicePixelRatio || 1, data.maxCanvasPx, data.maxCanvasArea);
+    canvas.width = px.width;
+    canvas.height = px.height;
     ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
     ctx.fillStyle = C.surface;
     ctx.fillRect(0, 0, W, H);

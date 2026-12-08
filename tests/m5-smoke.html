@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="de">
+<head><meta charset="UTF-8"><title>Test läuft …</title>
+<link rel="stylesheet" href="../css/style.css"></head>
+<body>
+<!-- Smoke-Test: app.js lädt mit dem echten index.html-Inhalt ohne Fehler; Standbild-Editor (marker.js)
+     mit echten Pointer-/Tastatur-Ereignissen (Klick setzt, Ziehen verschiebt, Zoom, Pfeiltasten, Nur-Ansicht).
+     Ausführen: bash tests/run.sh (läuft mit) oder bash tests/run.sh tests/m5-smoke.html -->
+<div id="host"></div>
+<table><tbody id="results"></tbody></table>
+<script type="module">
+const results = [];
+const check = (name, expected, actual, ok) => results.push({ name, expected, actual, ok: !!ok });
+const errors = [];
+window.addEventListener("error", (e) => errors.push(e.message));
+
+try {
+  // 1) App mit dem echten index.html-Inhalt laden
+  const html = await (await fetch("../index.html")).text();
+  const body = html.match(/<body>([\s\S]*)<\/body>/)[1].replace(/<script[\s\S]*?<\/script>/g, "");
+  document.getElementById("host").innerHTML = body;
+  await import("../js/app.js");
+  check("app.js lädt ohne Fehler", "keine", errors.join("; ") || "keine", errors.length === 0);
+  check("Karte 4 vorhanden", "ja", document.getElementById("manual-card") ? "ja" : "nein", !!document.getElementById("manual-card"));
+  check("Landmarken-Hilfe gefüllt", 8, document.querySelectorAll("#manual-landmark-help li").length,
+    document.querySelectorAll("#manual-landmark-help li").length === 8);
+  check("Bewertung heißt Karte 5", "5. Bewertung…", document.querySelector("#assess-card h2").textContent,
+    document.querySelector("#assess-card h2").textContent.startsWith("5."));
+
+  // 2) Editor mit künstlichem Bild
+  const { createMarkerEditor } = await import("../js/marker.js");
+  const { MANUAL_LANDMARKS, CONFIG } = await import("../js/config.js");
+  const cv = document.createElement("canvas");
+  cv.style.cssText = "display:block;width:800px;height:450px";
+  document.body.append(cv);
+  const img = document.createElement("canvas");
+  img.width = 1600; img.height = 900;
+  img.getContext("2d").fillRect(0, 0, 10, 10);
+  let changes = 0;
+  const ed = createMarkerEditor(cv, { landmarks: MANUAL_LANDMARKS, ...CONFIG.manual, colors: CONFIG.manual.colors, onChange: () => changes++ });
+  ed.open(img, {});
+  const r = cv.getBoundingClientRect();
+  const fire = (type, x, y, extra = {}) => cv.dispatchEvent(new PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true, ...extra }));
+  const click = (x, y) => { fire("pointerdown", x, y); fire("pointerup", x, y); };
+  check("Aktiv am Anfang", "hip", ed.getActive(), ed.getActive() === "hip");
+  click(100, 50);   // Maßstab 0,5 -> Bild (200, 100)
+  let p = ed.getPoints();
+  check("Klick setzt Hüfte (Bild-px)", "200, 100", `${p.hip?.x}, ${p.hip?.y}`, p.hip && Math.abs(p.hip.x - 200) < 1e-9 && Math.abs(p.hip.y - 100) < 1e-9);
+  check("Danach aktiv: Knie", "knee", ed.getActive(), ed.getActive() === "knee");
+  ed.skipActive();
+  check("Knie nicht sichtbar → null, weiter zu Knöchel", "null, ankle", `${ed.getPoints().knee}, ${ed.getActive()}`,
+    ed.getPoints().knee === null && ed.getActive() === "ankle");
+  // Hüfte ziehen: (100,50) -> (150,80) => Bild (300, 160)
+  fire("pointerdown", 100, 50); fire("pointermove", 120, 60); fire("pointermove", 150, 80); fire("pointerup", 150, 80);
+  p = ed.getPoints();
+  check("Drag & Drop verschiebt Hüfte", "300, 160", `${p.hip.x}, ${p.hip.y}`, Math.abs(p.hip.x - 300) < 1e-9 && Math.abs(p.hip.y - 160) < 1e-9);
+  check("… und Hüfte ist aktiv", "hip", ed.getActive(), ed.getActive() === "hip");
+  cv.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  cv.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true }));
+  p = ed.getPoints();
+  check("Pfeiltasten: +1 px x, +5 px y", "301, 165", `${p.hip.x}, ${p.hip.y}`, p.hip.x === 301 && p.hip.y === 165);
+  // Zoom 2× um die Mitte, dann Klick in die Mitte = Bildmitte
+  ed.setZoom(2);
+  ed.setActive("ankle");
+  click(400, 225);
+  p = ed.getPoints();
+  check("Zoom 2×: Klick in die Mitte = Bildmitte", "800, 450", `${p.ankle.x}, ${p.ankle.y}`, Math.abs(p.ankle.x - 800) < 1e-9 && Math.abs(p.ankle.y - 450) < 1e-9);
+  // Bild verschieben (Ziehen neben einem Punkt) ändert keine Punkte
+  const before = JSON.stringify(ed.getPoints());
+  fire("pointerdown", 700, 400); fire("pointermove", 650, 380); fire("pointerup", 650, 380);
+  check("Bild verschieben ändert keine Punkte", "unverändert", JSON.stringify(ed.getPoints()) === before ? "unverändert" : "geändert",
+    JSON.stringify(ed.getPoints()) === before);
+  // Nur-Ansicht: Klick setzt nichts
+  ed.open(img, { readOnly: true, layers: [{ pts: { hip: { x: 10, y: 10 } }, color: "#fff" }] });
+  click(100, 100);
+  check("Ansichtsmodus: Klick setzt keinen Punkt", "{}", JSON.stringify(ed.getPoints()), JSON.stringify(ed.getPoints()) === "{}");
+} catch (e) {
+  check("ohne Absturz", "kein Fehler", e.message, false);
+}
+
+const tb = document.getElementById("results");
+for (const r of results) {
+  const tr = document.createElement("tr");
+  tr.className = r.ok ? "pass" : "fail";
+  for (const t of [r.name, r.expected, r.actual]) { const td = document.createElement("td"); td.textContent = String(t); tr.append(td); }
+  tb.append(tr);
+}
+const ok = results.filter((r) => r.ok).length;
+document.title = `${ok === results.length ? "PASS" : "FAIL"} ${ok}/${results.length} – M5 Smoke`;
+</script>
+</body>
+</html>

@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="de">
+<head><meta charset="UTF-8"><title>Test läuft …</title></head>
+<body>
+<h1 style="font: 600 1.2rem system-ui">Layout-Test: Tabellen und Diagramme bei 400 px (Handy) und 960 px</h1>
+<p style="font: 0.9rem system-ui">Lädt die echte App (index.html) in einen schmalen und einen breiten Rahmen, blendet alle Karten ein,
+  füllt sie mit breiten Beispieltabellen und Diagrammen und misst, ob etwas über die Karte hinausragt.
+  Dazu Diagramme: Scrollen, feste y-Achse, Schärfe (Gerätepixel), Canvas-Grenzen bei sehr langem Video, Tastatur und Touch.
+  Ausführen: <code>bash tests/run.sh</code> (läuft mit) oder <code>bash tests/run.sh tests/layout-test.html</code>.</p>
+<table><tbody id="results"></tbody></table>
+<script type="module">
+const results = [];
+const check = (name, expected, actual, ok) => results.push({ name, expected, actual, ok: !!ok });
+
+// Breite Tabelle wie in app.js (Scroll-Container + lange Zellen)
+const wide = (cls, cols) => `<div class="table-scroll"><table class="${cls}"><thead><tr>${
+  Array.from({ length: cols }, (_, k) => `<th class="num">Spalte ${k} mit langem Titel<br>Abw. Median</th>`).join("")}</tr></thead>
+  <tbody><tr>${Array.from({ length: cols }, (_, k) => `<td class="${k === cols - 1 ? "left judge" : k === 2 ? "note" : "num"}">${
+    k === cols - 1 ? "<strong>heavy näher</strong> (3,1° > 0,4°)" : k === 2 ? "Sehr langer Hinweistext zur Metrik mit vielen Wörtern, der umbrechen muss" : "−44,3° (n=8)"}</td>`).join("")}</tr></tbody></table></div>`;
+
+async function measure(width) {
+  f = document.createElement("iframe");
+  f.style.cssText = `width:${width}px;height:900px;border:0`;
+  f.src = "../index.html";
+  document.body.append(f);
+  await new Promise((r) => f.addEventListener("load", r, { once: true }));
+  await new Promise((r) => setTimeout(r, 300));   // Module laufen lassen
+  const d = f.contentDocument;
+  for (const id of ["player", "results", "metrics-card", "manual-card", "assess-card", "manual-editor", "quality", "diagnose"]) {
+    const el = d.getElementById(id); el.hidden = false; if (el.tagName === "DETAILS") el.open = true;
+  }
+  d.getElementById("quality").innerHTML = wide("", 6);
+  d.getElementById("comparison").innerHTML = wide("", 9);
+  d.getElementById("diagnose-table").innerHTML = wide("", 5);
+  d.getElementById("metrics-table").innerHTML = wide("metrics-table", 8);
+  d.getElementById("manual-frames").innerHTML = wide("manual-table", 9);
+  d.getElementById("manual-frame-result").innerHTML = wide("manual-table", 8);
+  d.getElementById("manual-summary").innerHTML = wide("manual-table", 8);
+  d.getElementById("recommendations").innerHTML = `<li class="rec now"><h3><span>1. Sattelhöhe</span><span class="badge">Jetzt ändern</span></h3>
+    <dl><dt>Kniebeugung am UT</dt><dd>✋ 44,3° manuell (IQR 1,2°, 8 markierte Standbilder; Modell 43,3°)</dd><dt>Quelle</dt><dd>Millour et al. 2019 (Review); Ferrer-Roca et al.</dd></dl></li>`;
+  d.getElementById("fitting-json").textContent = JSON.stringify({ a: "x".repeat(300) });
+  await new Promise((r) => setTimeout(r, 100));
+  await chartChecks(width, d);
+  if (width < 600) longVideoChecks(d);
+  const pageOverflow = d.documentElement.scrollWidth - d.documentElement.clientWidth;
+  check(`${width} px: Seite ohne waagerechtes Scrollen`, "0 px Überstand", `${pageOverflow} px`, pageOverflow <= 0);
+  for (const card of d.querySelectorAll(".card")) {
+    const cr = card.getBoundingClientRect();
+    let worst = 0, who = "";
+    const win = f.contentWindow;
+    // in einem Vorfahren, der wirklich scrollt/abschneidet? Dann ragt es nicht sichtbar hinaus
+    const clipped = (el) => {
+      for (let a = el.parentElement; a && a !== card; a = a.parentElement) {
+        if (win.getComputedStyle(a).overflowX !== "visible") return true;
+      }
+      return false;
+    };
+    for (const el of card.querySelectorAll("*")) {
+      if (clipped(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0) continue;
+      const over = r.right - cr.right;
+      if (over > worst) { worst = over; who = el.tagName.toLowerCase() + (el.id ? "#" + el.id : el.className ? "." + el.className : ""); }
+    }
+    const name = card.querySelector("h2")?.textContent ?? card.id;
+    check(`${width} px: „${name}“ – nichts ragt hinaus`, "0 px", worst > 0.5 ? `${Math.round(worst)} px (${who})` : "0 px", worst <= 0.5);
+  }
+  const scrollers = [...d.querySelectorAll(".table-scroll")].filter((s) => s.offsetParent);
+  const scrolling = scrollers.filter((s) => s.scrollWidth > s.clientWidth).length;
+  check(`${width} px: breite Tabellen scrollen im Container`, width < 600 ? "> 0" : "beliebig", `${scrolling} von ${scrollers.length}`,
+    width >= 600 || scrolling > 0);
+  f.remove();
+}
+
+// --- Diagramme: 20 s, 30 fps, 90 U/min = 30 Umdrehungen à 20 Frames ---
+const { createTimeChart, canvasPixels } = await import("../js/charts.js");
+const { CONFIG } = await import("../js/config.js");
+Object.defineProperty(window, "devicePixelRatio", { get: () => 2, configurable: true });   // hochauflösendes Display
+const FPS = 30, N = 600, REV = 20;
+const chartData = (deg) => ({
+  ...CONFIG.charts,
+  values: Array.from({ length: N }, (_, i) => (deg ? 40 + 30 * Math.sin((2 * Math.PI * i) / REV) : 500 + 90 * Math.sin((2 * Math.PI * i) / REV))),
+  videoFps: FPS,
+  revolutions: Array.from({ length: N / REV - 1 }, (_, k) => ({
+    start: k * REV + 5, end: (k + 1) * REV + 5, ut: k * REV + 10, ot: k * REV + 20, accepted: k % 7 !== 3, reason: k % 7 === 3 ? "Test" : null, rpm: 90,
+  })),
+  higherIsUp: deg, axis: deg ? "deg" : { top: "Fuß oben", bottom: "Fuß unten" },
+  valueText: (v) => `Wert ${v.toFixed(1)}`, gapText: () => null,
+});
+const ML = 64, MR = 16;   // Ränder wie in charts.js
+
+async function chartChecks(width, d) {
+  for (const [id, tipId, deg] of [["knee-chart", "knee-tooltip", true], ["ankle-chart", "chart-tooltip", false]]) {
+    const cv = d.getElementById(id), tip = d.getElementById(tipId);
+    const wrap = cv.closest(".chart-wrap"), sc = cv.closest(".chart-scroll");
+    const axis = wrap.querySelector(".chart-axis"), hint = wrap.querySelector(".scroll-hint");
+    createTimeChart(cv, tip, chartData(deg));
+    const name = `${width} px, ${id}`;
+    const revPx = ((cv.clientWidth - ML - MR) * REV) / N;
+    const scrollable = sc.scrollWidth > sc.clientWidth;
+    check(`${name}: Umdrehung mind. ${CONFIG.charts.minRevolutionPx} px breit`, `≥ ${CONFIG.charts.minRevolutionPx}`, revPx.toFixed(1), revPx >= CONFIG.charts.minRevolutionPx - 0.5);
+    if (width < 600) {
+      check(`${name}: scrollt waagerecht`, "ja", scrollable ? "ja" : "nein", scrollable);
+      check(`${name}: Hinweis „seitlich scrollen“ sichtbar`, "sichtbar", hint.hidden ? "versteckt" : "sichtbar", !hint.hidden);
+    } else {
+      check(`${name}: passt ohne Scrollen (wie bisher volle Breite)`, `nein, ${sc.clientWidth} px`, `${scrollable ? "ja" : "nein"}, ${cv.clientWidth} px`,
+        !scrollable && cv.clientWidth === sc.clientWidth);
+      check(`${name}: kein Scroll-Hinweis`, "versteckt", hint.hidden ? "versteckt" : "sichtbar", hint.hidden);
+    }
+    check(`${name}: Schärfe – Canvas in Gerätepixeln (dpr 2)`, `${Math.round(cv.clientWidth * 2)} × ${Math.round(cv.clientHeight * 2)}`,
+      `${cv.width} × ${cv.height}`, cv.width === Math.round(cv.clientWidth * 2) && cv.height === Math.round(cv.clientHeight * 2));
+    check(`${name}: Achse in Gerätepixeln`, `${ML * 2} × ${Math.round(cv.clientHeight * 2)}`, `${axis.width} × ${axis.height}`,
+      axis.width === ML * 2 && axis.height === Math.round(cv.clientHeight * 2));
+    // y-Achse bleibt beim Scrollen stehen
+    sc.scrollLeft = 200;
+    const dx = axis.getBoundingClientRect().left - wrap.getBoundingClientRect().left;
+    check(`${name}: y-Achse bleibt beim Scrollen links stehen`, "0 px", `${dx} px (gescrollt ${sc.scrollLeft} px)`, Math.abs(dx) < 0.5);
+    sc.scrollLeft = 0;
+    // Tastatur: 15 × Umschalt+Pfeil rechts = 15 s -> Container scrollt mit, Punkt sichtbar
+    cv.focus();
+    for (let k = 0; k < 15; k++) cv.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
+    await new Promise((r) => setTimeout(r, 50));
+    const xHover = ML + ((15 * FPS) / N) * (cv.clientWidth - ML - MR) - sc.scrollLeft;
+    const tr = tip.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    check(`${name}: Pfeiltasten – markierter Zeitpunkt (15 s) sichtbar`, `${ML}…${sc.clientWidth} px`,
+      `${xHover.toFixed(0)} px (gescrollt ${sc.scrollLeft} px)`, xHover >= ML && xHover <= sc.clientWidth);
+    check(`${name}: Tooltip sichtbar und in der Karte`, "ja", `${tip.hidden ? "versteckt" : "sichtbar"}, ${Math.round(tr.left - wr.left)}–${Math.round(tr.right - wr.left)} px von ${Math.round(wr.width)}`,
+      !tip.hidden && tr.left >= wr.left - 0.5 && tr.right <= wr.right + 0.5);
+    cv.blur();
+    // Touch: Tippen zeigt den Tooltip, Finger weg lässt ihn stehen, Tippen außerhalb blendet aus
+    const cr = cv.getBoundingClientRect();
+    const PE = f.contentWindow.PointerEvent;
+    cv.dispatchEvent(new PE("pointerdown", { pointerType: "touch", clientX: cr.left + 150, clientY: cr.top + 100, bubbles: true }));
+    cv.dispatchEvent(new PE("pointerleave", { pointerType: "touch", clientX: cr.left + 150, clientY: cr.top + 100 }));
+    check(`${name}: Tippen zeigt Tooltip (bleibt nach dem Loslassen)`, "sichtbar", tip.hidden ? "versteckt" : "sichtbar", !tip.hidden);
+    d.body.dispatchEvent(new PE("pointerdown", { pointerType: "touch", bubbles: true }));
+    check(`${name}: Tippen außerhalb blendet aus`, "versteckt", tip.hidden ? "versteckt" : "sichtbar", tip.hidden);
+  }
+}
+
+// --- Sehr langes Video bei devicePixelRatio 3: Canvas muss in Breite UND Fläche begrenzt bleiben ---
+// 120 s (maxSeconds), 60 fps, 140 U/min (maxRpm) -> 7200 Frames, ca. 26 Frames je Umdrehung
+function longVideoChecks(d) {
+  const MAXW = CONFIG.charts.maxCanvasPx, MAXA = CONFIG.charts.maxCanvasArea;
+  const LN = 7200, LREV = 26;
+  Object.defineProperty(window, "devicePixelRatio", { get: () => 3, configurable: true });
+  const cv = d.getElementById("knee-chart"), tip = d.getElementById("knee-tooltip");
+  const data = {
+    ...chartData(true),
+    values: Array.from({ length: LN }, (_, i) => 40 + 30 * Math.sin((2 * Math.PI * i) / LREV)),
+    videoFps: 60,
+    revolutions: Array.from({ length: Math.floor(LN / LREV) - 1 }, (_, k) => ({
+      start: k * LREV, end: (k + 1) * LREV, ut: k * LREV + 6, ot: k * LREV + 19, accepted: true, reason: null, rpm: 140,
+    })),
+  };
+  for (const [label, cssH] of [["Höhe 300 px (Breite begrenzt)", null], ["Höhe 900 px (Fläche begrenzt)", "900px"]]) {
+    cv.style.height = cssH ?? "";
+    createTimeChart(cv, tip, data);
+    const name = `Langes Video, dpr 3, ${label}`;
+    const W = cv.clientWidth, H = cv.clientHeight;
+    const revPx = ((W - ML - MR) * LREV) / LN;
+    check(`${name}: Umdrehung mind. ${CONFIG.charts.minRevolutionPx} px`, `≥ ${CONFIG.charts.minRevolutionPx}`, revPx.toFixed(1), revPx >= CONFIG.charts.minRevolutionPx - 0.5);
+    check(`${name}: Breite ≤ ${MAXW} Gerätepixel`, `≤ ${MAXW}`, cv.width, cv.width <= MAXW);
+    check(`${name}: Fläche ≤ ${String(Math.floor(MAXA / 1e5) / 10).replace(".", ",")} MP`, `≤ ${MAXA}`, `${cv.width} × ${cv.height} = ${cv.width * cv.height}`, cv.width * cv.height <= MAXA);
+    // so scharf wie erlaubt: eine der Grenzen ist (fast) ausgeschöpft
+    const exp = canvasPixels(W, H, 3, MAXW, MAXA);
+    const used = Math.max(cv.width / MAXW, (cv.width * cv.height) / MAXA);
+    check(`${name}: so scharf wie erlaubt`, `${exp.width} × ${exp.height}, Grenze > 99 % genutzt`, `${cv.width} × ${cv.height}, ${(used * 100).toFixed(1)} %`,
+      cv.width === exp.width && cv.height === exp.height && used > 0.99);
+    const rx = cv.width / W, ry = cv.height / H;
+    check(`${name}: Seitenverhältnis bleibt (gleiche Dichte x/y)`, "Abweichung < 0,5 %", `${rx.toFixed(3)} / ${ry.toFixed(3)}`, Math.abs(rx / ry - 1) < 0.005);
+  }
+  cv.style.height = "";
+  Object.defineProperty(window, "devicePixelRatio", { get: () => 2, configurable: true });
+
+  // Rechenfunktion direkt: volle Schärfe, Breitengrenze, Flächengrenze
+  const a = canvasPixels(400, 300, 3, MAXW, MAXA);
+  check("canvasPixels: kleines Diagramm volle Schärfe", "1200 × 900", `${a.width} × ${a.height}`, a.width === 1200 && a.height === 900);
+  const b = canvasPixels(8000, 300, 3, MAXW, MAXA);
+  check("canvasPixels: sehr breit → Breitengrenze", `${MAXW} × ${Math.floor(300 * MAXW / 8000)}`, `${b.width} × ${b.height}`,
+    b.width === MAXW && b.height === Math.floor(300 * MAXW / 8000));
+  const c = canvasPixels(5000, 1000, 3, MAXW, MAXA);
+  check("canvasPixels: groß → Flächengrenze", `≤ ${MAXA}, Breite < ${MAXW}`, `${c.width} × ${c.height} = ${c.width * c.height}`,
+    c.width * c.height <= MAXA && c.width < MAXW && c.width * c.height > 0.99 * MAXA);
+}
+
+let f;   // aktueller iframe (für PointerEvent im richtigen Fenster)
+try {
+  await measure(400);
+  await measure(960);
+} catch (e) { check("ohne Absturz", "kein Fehler", e.message, false); }
+
+const tb = document.getElementById("results");
+for (const r of results) {
+  const tr = document.createElement("tr");
+  tr.className = r.ok ? "pass" : "fail";
+  for (const t of [r.name, r.expected, r.actual]) { const td = document.createElement("td"); td.textContent = String(t); tr.append(td); }
+  tb.append(tr);
+}
+const ok = results.filter((r) => r.ok).length;
+document.title = `${ok === results.length ? "PASS" : "FAIL"} ${ok}/${results.length} – Layout`;
+</script>
+</body>
+</html>

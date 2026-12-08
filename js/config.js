@@ -136,8 +136,10 @@ export const CONFIG = {
     // Mindestbreite einer Kurbelumdrehung (CSS-px). Ist das Diagramm dann breiter als die Karte,
     // scrollt es waagerecht (y-Achse bleibt stehen). Auf dem Desktop passen ~30 Umdrehungen ohne Scrollen.
     minRevolutionPx: 25,
-    // Größte Canvas-Breite in Gerätepixeln (Browser-Grenze); darüber wird die Auflösung reduziert
+    // Größte Canvas-Breite und -Fläche in Gerätepixeln (Browser-Grenzen; iOS Safari erlaubt ca.
+    // 16,7 MP = 4096²); darüber wird die Pixeldichte des Diagramms reduziert
     maxCanvasPx: 16384,
+    maxCanvasArea: 16777216,
   },
 
   // Manuelle Korrektur an UT-/OT-Standbildern (Meilenstein 5)
