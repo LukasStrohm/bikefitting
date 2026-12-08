@@ -136,12 +136,14 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 3. Tret-Zyklen + alle seitlichen Metriken (Median, IQR), Diagramm Kniewinkel
 4. Eingaben (Kurbellänge, Ziel, Intensität), config.js, Bewertung mit Evidenz-Labels, Empfehlungen
 5. Manuelle Korrektur am UT-/OT-Standbild; dazu Vergleich am selben Standbild: manuell gesetzte Punkte gegenüber full und heavy (Abweichung der Punkte in px/mm und der daraus berechneten Winkel, v. a. Kniebeugung UT, Schulter, Ellbogen) – klärt, welches Modell näher an den Landmarken liegt
-6. Zweites Seitenvideo (andere Körperseite) + Beinvergleich; Frontansicht (optional), Knie-Tracking qualitativ
+6. ~~Zweites Seitenvideo (andere Körperseite) + Beinvergleich; Frontansicht (optional), Knie-Tracking qualitativ~~ → **zurückgestellt** (siehe „Stand & Erkenntnisse“)
 7. Profile, Speichern, Verlauf (nur gleiches Modell vergleichen, sonst deutlicher Hinweis), Export/Import, Aufnahme-Anleitung, GitHub Pages
 8. Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich
 
 ## Stand & Erkenntnisse (nach Meilenstein 5)
-**Erledigt:** Meilenstein 1–5.
+**Erledigt:** Meilenstein 1–5. **Meilenstein 6 zurückgestellt**, weiter mit Meilenstein 7.
+
+**Meilenstein 6 zurückgestellt (Entscheidung von Lukas):** zweites Seitenvideo, Beinvergleich und Frontansicht (Knie-Tracking) werden vorerst nicht umgesetzt. Begründung: Die Messunsicherheit (Schwelle für einen Beinvergleich ~3°) ist größer als typische Effekte von Beinlängendifferenzen, und zwei Videos verdoppeln den Aufnahmeaufwand. Ein bereits begonnener Entwurf von Schritt 1 (zwei Videos in der UI, Speicherformat v2) wurde nicht committet und verworfen. Die Abschnitte zu zweitem Video, Beinvergleich (Metrik 6) und Knie-Tracking (Metrik 5) oben bleiben als Beschreibung für später stehen, gelten aber nicht für M7. Das Datenmodell `sideViews: { left, right }` bleibt so, wie es ist (ein Eintrag je Fitting).
 
 **Meilenstein 5 – Manuelle Korrektur und Modellvergleich (`js/manual.js`, `js/marker.js`, Karte „4. Manuelle Korrektur und Modellvergleich“; Bewertung ist jetzt Karte 5):**
 - Hinweis in UI und hier, wörtlich: „Näher an der manuellen Markierung“ heißt **näher an der Bike-Fitting-Konvention** (Trochanter, lateraler Gelenkspalt, Malleolus), nicht automatisch „wahrer“. Die Zielbereiche (Millour u. a.) wurden mit genau diesen Hautmarkern gemessen. Deshalb ist die manuelle Markierung die richtige Bezugsgröße für die Bewertung.
@@ -215,7 +217,7 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 
 **Analyse-Laufzeit:** Frame-für-Frame per Springen im Video (`currentTime` + `seeked`), deterministisch, aber langsam (Handyvideos: Keyframe-Abstand). Ein 60-fps-Video braucht doppelt so lange wie 30 fps. Falls zu langsam: in der Diagnose 30 wählen oder später ein Abspiel-Modus (schneller, kann Frames auslassen).
 
-**Zwei Seitenvideos (geplant, Meilenstein 6):** Analyse ist bereits pro Video aufgebaut, jedes Ergebnis trägt `bodySide`. Datenmodell `sideViews: { left, right }` siehe „Speichern & Vergleich“, Beinvergleich siehe Metrik 6.
+**Zwei Seitenvideos (Meilenstein 6, zurückgestellt):** Analyse ist bereits pro Video aufgebaut, jedes Ergebnis trägt `bodySide`. Datenmodell `sideViews: { left, right }` siehe „Speichern & Vergleich“, Beinvergleich siehe Metrik 6.
 
 **Zeitlupe – gelernt am echten Testvideo** (iPhone-Zeitlupe, exportiert als 30 fps, 47 s, 1418 Frames):
 - Symptom: 100 % Punkte erkannt, aber 0 Zyklen – alle 7 Umdrehungen hatten 7–14 U/min Videozeit und fielen an `minRpm = 40`.
