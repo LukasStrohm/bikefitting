@@ -34,7 +34,7 @@ Die App ist ein **Messwerkzeug mit transparenter Bewertung**, kein Orakel.
 - MediaPipe erkennt die Körperseiten in der Seitenansicht korrekt (getestet). Die Ableitung kameranah/kamerafern macht `analysis.js` über die Fahrtrichtung.
 - Backend v1: **MediaPipe Pose Landmarker** (`@mediapipe/tasks-vision` per CDN, Modell `pose_landmarker_full` bzw. `heavy`, `runningMode: "VIDEO"`, `numPoses: 1`). Liefert Ferse + Fußspitze.
 - Backend v2 (später, Meilenstein 8): **RTMPose mit Halpe-26-Keypoints** (inkl. Fußpunkte) über ONNX Runtime Web. Dann A/B-Vergleich beider Modelle auf denselben Videos.
-- Modellwahl in `config.js` umschaltbar.
+- Modellwahl: Standard in `config.js`, zusätzlich in der UI umschaltbar (full/heavy).
 
 ## Dateistruktur (Ziel)
 ```
@@ -118,6 +118,29 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 6. Zweites Seitenvideo (andere Körperseite) + Beinvergleich; Frontansicht (optional), Knie-Tracking qualitativ
 7. Profile, Speichern, Verlauf, Export/Import, Aufnahme-Anleitung, GitHub Pages
 8. Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich
+
+## Stand & Erkenntnisse (nach Meilenstein 2)
+**Erledigt:** Meilenstein 1 + 2. Vorgezogen aus Meilenstein 3: Tret-Zyklen-Erkennung und Kniebeugung am UT (Median + IQR, als „vorläufig, ⚪ nur Info“ angezeigt). Offen für Meilenstein 3: übrige Metriken, Diagramm Kniewinkel.
+
+**Seitenzuordnung – gelernt:**
+- MediaPipe liefert links/rechts **anatomisch korrekt**, auch in der Seitenansicht. Keine „Korrektur“ von Vertauschungen einbauen. Ein früherer Ansatz (Viterbi-Zuordnung pro Frame mit Tiefe `z`) beruhte auf einer falschen Annahme und wurde verworfen. Ebenso verworfen: Pflichtauswahl der Körperseite beim Upload.
+- Ablauf jetzt: Fahrtrichtung automatisch → `nearSide = facing` → direkt `pose[nearSide]` von MediaPipe verwenden (keine Umbenennung). Confidence nur als Notlösung (Richtung uneindeutig) und als Gegenprobe (Warnung).
+- Kameraferne Seite wird **nie** ausgewertet, nur in der Rohvorschau gezeichnet.
+- Overlay-Farben aktuell: Weiß = Rohausgabe beider Seiten (Vorschau/während Analyse), Orange = kameranahe ausgewertete Seite (unabhängig von links/rechts). In M1/M2 hieß Blau = links, Orange = rechts → das hat einmal verwirrt. Offener Vorschlag: Farbe wieder an die Körperseite koppeln (Blau links, Orange rechts).
+
+**Fuß-Plausibilität:** Ungültige Fußpunkte (Spitze nicht vor Ferse, Länge > 30 % vom Median) werden nur bis `maxGapSeconds` (0,1 s) interpoliert; längere Lücken bleiben bewusst leer.
+
+**Modell laden / Ladezustand:**
+- Modelldatei wird per `fetch` mit Fortschritt geladen (`Content-Length` lesbar, CORS ok) und als `modelAssetBuffer` an MediaPipe übergeben; Bibliothek/WASM lädt parallel. Größen: full ≈ 9,4 MB, heavy ≈ 30,7 MB.
+- Analyse-Button zeigt die Zustände: Download (% mit Balken, sonst unbestimmter Balken) → „Modell wird vorbereitet…“ → „Analyse starten“; bei Fehler rote Box mit „Erneut versuchen“. Das erste Vorbereiten dauerte im Test ca. 13 s (GPU-Initialisierung), danach < 1 s.
+- Farbregel der UI: neutral/blau für Status, **Gelb für Warnungen, Rot nur für Fehler**.
+- Geladene Modelle bleiben pro Sitzung im Cache (`detectors` in app.js).
+
+**Analyse-Laufzeit:** Frame-für-Frame per Springen im Video (`currentTime` + `seeked`), deterministisch, aber langsam (Handyvideos: Keyframe-Abstand). Falls zu langsam: `analysis.fps` senken oder später ein Abspiel-Modus (schneller, kann Frames auslassen).
+
+**Zwei Seitenvideos (geplant, Meilenstein 6):** Analyse ist bereits pro Video aufgebaut, jedes Ergebnis trägt `bodySide`. Datenmodell `sideViews: { left, right }` siehe „Speichern & Vergleich“, Beinvergleich siehe Metrik 6.
+
+**Testen ohne Node.js:** Auf Lukas' Rechner gibt es kein Node. Logik-Tests laufen über `python -m http.server` + Headless-Chrome (`--dump-dom` für reine Logik mit künstlichen Daten). Bei echten Downloads **nicht** `--virtual-time-budget` verwenden (Timer laufen dann schneller als das Netz); stattdessen schickt die Testseite ihr Protokoll per `fetch("/DONE?…")` an den Test-Server. Testdateien nur im Scratchpad, nicht im Projekt.
 
 ## Arbeitsweise mit Lukas
 - Lukas lernt dabei programmieren (kennt Java, etwas Python, wenig JavaScript). **Nach jeder Änderung kurz auf Deutsch erklären, was der Code macht.**
