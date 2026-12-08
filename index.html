@@ -33,7 +33,31 @@
       <p class="legend">
         <span class="dot left"></span> linke Körperseite
         <span class="dot right"></span> rechte Körperseite
+        <span class="hint">· nach der Analyse: blass = nicht ausgewertete Seite, hohler Punkt = interpoliert</span>
       </p>
+      <div class="controls">
+        <button id="analyze-btn" disabled>Analyse starten</button>
+        <button id="cancel-btn" class="secondary" hidden>Abbrechen</button>
+      </div>
+      <div id="progress-wrap" hidden>
+        <progress id="progress" max="1" value="0"></progress>
+        <p id="progress-text" class="status"></p>
+      </div>
+    </section>
+
+    <section class="card" id="results" hidden>
+      <h2>2. Aufnahme- und Erkennungsqualität</h2>
+      <div id="warnings"></div>
+      <p>
+        <label for="side-select">Ausgewertete Seite:</label>
+        <select id="side-select">
+          <option value="auto">automatisch</option>
+          <option value="left">links</option>
+          <option value="right">rechts</option>
+        </select>
+      </p>
+      <p id="side-info" class="status"></p>
+      <div id="quality"></div>
     </section>
   </main>
 

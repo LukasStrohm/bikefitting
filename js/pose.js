@@ -13,7 +13,7 @@ export const KEYPOINT_NAMES = [
 export const SIDES = ["left", "right"];
 
 // Fabrik: wählt das Backend laut config und liefert ein einheitliches Objekt
-//   { info: {backend, model, version}, detect(video, timestampMs), close() }
+//   { info: {backend, model, version}, detect(video, videoTimeMs), close() }
 export async function createPoseDetector(poseConfig) {
   switch (poseConfig.backend) {
     case "mediapipe":
@@ -67,14 +67,21 @@ async function createMediaPipeDetector(mp) {
     }
   }
 
-  // MediaPipe verlangt streng steigende Zeitstempel
+  // MediaPipe verlangt streng steigende Zeitstempel. Springt das Video zurück
+  // (Spulen, neue Analyse), verschieben wir alle folgenden Zeitstempel um einen Offset.
   let lastTimestamp = -1;
+  let offset = 0;
 
   return {
     info: { backend: "mediapipe", model: modelName, version: mp.libVersion, delegate },
 
-    detect(video, timestampMs) {
-      const ts = Math.max(Math.round(timestampMs), lastTimestamp + 1);
+    // videoTimeMs: Zeitpunkt im Video (ms)
+    detect(video, videoTimeMs) {
+      let ts = Math.round(videoTimeMs) + offset;
+      if (ts <= lastTimestamp) {
+        offset += lastTimestamp + 1 - ts;
+        ts = lastTimestamp + 1;
+      }
       lastTimestamp = ts;
 
       const result = landmarker.detectForVideo(video, ts);

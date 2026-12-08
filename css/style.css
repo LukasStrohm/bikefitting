@@ -55,6 +55,34 @@ h2 { margin-top: 0; font-size: 1.15rem; }
 }
 
 .legend { font-size: 0.9rem; color: #555; }
+.legend .hint { color: #888; }
+
+/* Buttons + Fortschritt */
+.controls { display: flex; gap: 0.5rem; margin: 0.5rem 0; }
+button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  border: none;
+  border-radius: 6px;
+  background: #1f6feb;
+  color: #fff;
+  cursor: pointer;
+}
+button.secondary { background: #6e7781; }
+button:disabled { background: #b8c0cc; cursor: not-allowed; }
+progress { width: 100%; height: 1rem; }
+
+/* Hinweise / Warnungen */
+.msg { padding: 0.5rem 0.8rem; border-radius: 6px; margin: 0.4rem 0; font-size: 0.95rem; }
+.msg.warn { background: #fdecea; border-left: 4px solid #d93025; }
+.msg.info { background: #e8f0fe; border-left: 4px solid #1f6feb; }
+.msg.ok   { background: #e6f4ea; border-left: 4px solid #1e8e3e; }
+
+/* Qualitätstabelle */
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { padding: 0.3rem 0.5rem; border-bottom: 1px solid #e3e5e8; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+th { background: #f4f5f7; }
 .dot {
   display: inline-block;
   width: 0.8rem;

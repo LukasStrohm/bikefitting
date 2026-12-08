@@ -41,6 +41,9 @@ index.html
 css/style.css
 js/app.js            UI, Ablauf, Tabs
 js/pose.js           Modell-Schnittstelle + Backends (MediaPipe, später RTMPose)
+js/analysis.js       Frame-für-Frame-Analyse, Seitenerkennung, Qualität
+js/filter.js         Signalverarbeitung (Ausreißer, Lücken, Butterworth-Glättung)
+js/camera.js         Erkennung von Kamerabewegung
 js/metrics.js        Winkel, Tret-Zyklen, Metriken
 js/recommend.js      Bewertung + Empfehlungen mit Evidenz-Label
 js/storage.js        Speichern, Historie, Export/Import
