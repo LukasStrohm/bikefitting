@@ -1,9 +1,9 @@
 // UI und Ablauf: Video laden, Live-Vorschau, Frame-für-Frame-Analyse, Qualität, Modellvergleich
-import { CONFIG, SKELETON_SIDE, POINT_LABELS } from "./config.js";
+import { CONFIG, SKELETON_SIDE, POINT_LABELS, EVIDENCE, SIDE_METRICS } from "./config.js";
 import { createPoseDetector, SIDES, KEYPOINT_NAMES } from "./pose.js";
 import { analyzeVideo, processAnalysis, measureFrameRate, chooseSampleFps } from "./analysis.js";
 import { computeSideMetrics } from "./metrics.js";
-import { createAnkleChart } from "./charts.js";
+import { createTimeChart } from "./charts.js";
 
 const $ = (id) => document.getElementById(id);
 const fileInput = $("side-video-input");
@@ -30,7 +30,9 @@ const fpsSelect = $("fps-select");
 let videoFrameRate = null;      // gemessene Bildrate der Videodatei (null = unbekannt)
 let frameRatePromise = null;    // läuft nach dem Laden des Videos
 const diagnoseEl = $("diagnose");
+const metricsCard = $("metrics-card");
 let redrawChart = null;   // zeichnet das Diagnose-Diagramm neu (nach Größenänderung)
+let redrawKneeChart = null; // dasselbe für das Kniebeugungs-Diagramm
 
 const detectors = {};     // Cache: je Modellvariante ein Detektor (als Promise)
 const modelStatus = {};   // letzter Ladezustand je Variante (für die Anzeige beim Umschalten)
@@ -53,6 +55,25 @@ const SOURCE_LABEL = { auto: "automatisch erkannt", manual: "manuell gewählt", 
 const pct = (x) => `${Math.round(x * 100)} %`;
 const num = (x, d = 2) => (x == null ? "–" : x.toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d }));
 const deg = (x) => (x == null ? "–" : `${num(x, 1)}°`);
+// Gründe, warum ein Punkt nach dem Filtern fehlt (Codes aus analysis.js)
+const MISSING_LABEL = {
+  noPose: "keine Person erkannt",
+  lowConf: `unsicher erkannt (Confidence < ${num(CONFIG.analysis.minConfidence, 1)})`,
+  foot: "Fußpunkte unplausibel",
+  outlier: "als Ausreißer entfernt",
+};
+
+// Tooltip-Text für Lücken: welche der benötigten Punkte fehlen und warum
+function gapText(names, what) {
+  return (i) => {
+    const parts = names
+      .filter((n) => processed.missing[n][i])
+      .map((n) => `${POINT_LABELS[n]} ${MISSING_LABEL[processed.missing[n][i]]}`);
+    return parts.length
+      ? `${what} nicht messbar: ${parts.join("; ")}. Lücke zu lang zum Auffüllen (> ${num(CONFIG.analysis.maxGapSeconds, 1)} s Echtzeit).`
+      : null;
+  };
+}
 
 function setStatus(text) {
   statusEl.textContent = text;
@@ -183,6 +204,7 @@ fileInput.addEventListener("change", async () => {
   video.src = currentUrl;
   playerEl.hidden = false;
   resultsEl.hidden = true;
+  metricsCard.hidden = true;
   mode = "live";
   runs = [];
   analysis = processed = metrics = null;
@@ -231,7 +253,10 @@ slowSelect.addEventListener("change", () => { if (analysis) updateProcessing(); 
 
 // Diagnose-Diagramm erst zeichnen, wenn aufgeklappt (vorher hat das Canvas keine Breite)
 diagnoseEl.addEventListener("toggle", () => { if (diagnoseEl.open) renderDiagnose(); });
-window.addEventListener("resize", () => { if (diagnoseEl.open && redrawChart) redrawChart(); });
+window.addEventListener("resize", () => {
+  if (diagnoseEl.open && redrawChart) redrawChart();
+  if (!metricsCard.hidden && redrawKneeChart) redrawKneeChart();
+});
 
 async function runAnalysis() {
   mode = "analyzing";
@@ -358,13 +383,12 @@ function renderResults() {
   const p = processed;
   const q = p.quality;
   const cam = analysis.camera;
-  const knee = metrics.kneeFlexionUT;
   resultsEl.hidden = false;
 
   // Zeitlupenfaktor mehrdeutig und noch nicht gewählt -> deutlich nachfragen, keine Ergebnisse zeigen
   const ts = p.timeScale;
   renderSlowChoice(ts);
-  for (const el of [$("quality"), diagnoseEl, $("comparison")]) el.hidden = ts.pending;
+  for (const el of [$("quality"), diagnoseEl, $("comparison"), metricsCard]) el.hidden = ts.pending;
 
   // Während der Rückfrage nur die Hinweise zur Aufnahme (nicht die vom Faktor abhängigen)
   const warnings = ts.pending ? p.warnings : [...p.warnings, ...metrics.warnings];
@@ -413,8 +437,6 @@ function renderResults() {
       <li>Modell: ${analysis.model.model} (${analysis.model.backend} ${analysis.model.version}, ${analysis.model.delegate}),
           Laufzeit ${num(t.totalMs / 1000, 1)} s, davon Erkennung ${num(t.detectMs / t.frames, 0)} ms/Frame</li>
     </ul>
-    <p class="metric-preview">Kniebeugung am UT (vorläufig, ⚪ nur Info – Bewertung folgt in Meilenstein 4):
-      Median <strong>${deg(knee.median)}</strong>, IQR ${deg(knee.iqr)} (${knee.n} Zyklen)</p>
     <table>
       <thead><tr><th>Punkt (kameranah)</th><th>Confidence ok</th><th>Fuß unplausibel</th>
         <th>Ausreißer entfernt</th><th>Frames interpoliert</th><th>Gültig nach Filter</th></tr></thead>
@@ -422,7 +444,43 @@ function renderResults() {
     </table>`;
 
   renderComparison();
+  renderMetrics();
   if (diagnoseEl.open) renderDiagnose();
+}
+
+// Metrik-Tabelle (Median + IQR je Metrik, Evidenz-Label) und Kniebeugung über die Zeit
+function renderMetrics() {
+  const n = metrics.cycles.length;
+  const s = metrics.scale;
+  const rows = SIDE_METRICS.map((def) => {
+    const v = metrics.values[def.key];
+    const d = def.unit === "mm" ? 0 : 1;
+    const fmt = (x) => (x == null ? "–" : `${num(x, d)} ${def.unit}`.replace(" °", "°"));
+    const ev = EVIDENCE[def.evidence];
+    let note = def.note;
+    if (def.unit === "mm") {
+      note += ` (${s.crankSource === "input" ? "" : "angenommen: "}${num(s.crankLengthMm, 1)} mm)`;
+    }
+    return `<tr><td>${def.label}</td><td class="num"><strong>${fmt(v.median)}</strong></td>` +
+      `<td class="num">${fmt(v.iqr)}</td><td class="num">${v.n} / ${n}</td>` +
+      `<td class="evidence">${ev.icon} ${ev.label}</td><td class="note">${note}</td></tr>`;
+  }).join("");
+  $("metrics-table").innerHTML = `
+    <table class="metrics-table">
+      <thead><tr><th>Metrik</th><th>Median</th><th>IQR</th><th>Zyklen</th><th>Evidenz</th><th>Hinweis</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+  // Diagramm erst zeichnen, wenn die Karte sichtbar ist (sonst hat das Canvas keine Breite)
+  if (metricsCard.hidden) return;
+  redrawKneeChart = createTimeChart($("knee-chart"), $("knee-tooltip"), {
+    values: metrics.kneeSeries,
+    videoFps: processed.videoFps,
+    revolutions: metrics.revolutions,
+    higherIsUp: true,
+    axis: "deg",
+    valueText: (v) => `Kniebeugung ${deg(v)}`,
+    gapText: gapText(["hip", "knee", "ankle"], "Kniebeugung"),
+  });
 }
 
 // Diagnose: Knöchel-Höhe über die Zeit + Tabelle aller Umdrehungen mit Grund
@@ -430,10 +488,15 @@ function renderDiagnose() {
   if (!processed) return;
   const revs = metrics.revolutions;
   const vt = (f) => num(f / processed.videoFps, 1);
-  redrawChart = createAnkleChart($("ankle-chart"), $("chart-tooltip"), {
-    ankle: processed.points.ankle,
+  // Bild-y: kleine Werte = oben im Bild = oben im Diagramm
+  redrawChart = createTimeChart($("ankle-chart"), $("chart-tooltip"), {
+    values: processed.points.ankle.map((p) => (p ? p.y : null)),
     videoFps: processed.videoFps,
     revolutions: revs,
+    higherIsUp: false,
+    axis: { top: "Fuß oben", bottom: "Fuß unten" },
+    valueText: null,
+    gapText: gapText(["ankle"], "Knöchel-Höhe"),
   });
   const rows = revs.map((r, k) =>
     `<tr class="${r.accepted ? "" : "rejected"}"><td>${k + 1}</td><td>${vt(r.start)}–${vt(r.end)} s</td>` +
@@ -452,7 +515,7 @@ function renderComparison() {
   const rows = runs.map((run) => {
     const p = processAnalysis(run, CONFIG, overrides());
     const m = computeSideMetrics(p, CONFIG);
-    const k = m.kneeFlexionUT;
+    const k = m.values.kneeFlexionUT;
     const t = run.timing;
     return `<tr><td>${run.model.model}</td><td>${run.model.delegate}</td><td>${num(run.fps, run.fps % 1 ? 2 : 0)}</td>` +
       `<td>${num(t.totalMs / 1000, 1)} s</td><td>${num(t.detectMs / t.frames, 0)} ms</td>` +

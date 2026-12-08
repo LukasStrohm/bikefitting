@@ -30,7 +30,7 @@
   </table>
 
 <script type="module">
-import { CONFIG } from "../js/config.js";
+import { CONFIG, SIDE_METRICS } from "../js/config.js";
 import { processAnalysis, frameRateFromTimes, chooseSampleFps, suggestSlowFactor } from "../js/analysis.js";
 import { computeSideMetrics } from "../js/metrics.js";
 
@@ -40,34 +40,100 @@ import { computeSideMetrics } from "../js/metrics.js";
 // Echtzeit, Zeitlupe und Zeitlupe mit Normaltempo-Abschnitten erzeugen.
 // ---------------------------------------------------------------------------
 const FPS = 30, RPM = 90, L = 300;
-const HIP = { x: 500, y: 400 }, CENTER = { x: 520, y: 700 }, R = 90;
+const SCENE_W = 1400;                       // Bildbreite (für die Spiegelung)
+// Hüfte 150 px hinter und 460 px über dem Tretlager: ergibt realistische Werte
+// (Kniebeugung UT ca. 36°, Fuß leicht nach unten, Knie etwas vor dem Knöchel)
+const HIP = { x: 850, y: 290 }, CENTER = { x: 700, y: 750 }, R = 90;
+// Konstruierte Winkel (bekannt, daran werden die Metriken geprüft)
+const BACK = 40, SHOULDER = 90, ELBOW = 150;          // Grad
+const ANKLE_MID = 100, ANKLE_AMP = 15;                // Sprunggelenk 85°…115°
+const TORSO = 300, UPPER_ARM = 250, FOREARM = 250, TOE_LEN = 150, HEEL_LEN = 60;
 
-// fps: Abtastrate in Bildern pro Sekunde Videozeit (Standard 30); rpm: echte Trittfrequenz
-function makeAnalysis(videoSeconds, videoToReal, fps = FPS, rpm = RPM) {
+// Richtungen als Bildwinkel in Grad: 0° = +x, 90° = nach unten (y zeigt nach unten).
+// Die Person fährt hier nach links: 180° = nach vorne.
+const rad = (d) => (d * Math.PI) / 180;
+const polar = (p, dirDeg, len) => ({ x: p.x + len * Math.cos(rad(dirDeg)), y: p.y + len * Math.sin(rad(dirDeg)) });
+const dirOf = (from, to) => (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI;
+
+// Oberkörper fest: Rücken 40° über der Waagerechten nach vorne, Schulterwinkel 90°, Ellbogen 150°
+const SHOULDER_PT = polar(HIP, 180 + BACK, TORSO);                     // vorne oben
+const ELBOW_PT = polar(SHOULDER_PT, BACK + SHOULDER, UPPER_ARM);       // Richtung Schulter->Hüfte = BACK
+const WRIST_PT = polar(ELBOW_PT, BACK + SHOULDER + 180 - ELBOW, FOREARM);
+const NOSE_PT = polar(SHOULDER_PT, 180 + BACK, 100);
+
+// Wahre Lage aller Punkte bei Kurbelphase ph (Fahrt nach links, ohne Störungen).
+// Phase 0 = vorne (3 Uhr), steigt beim Treten.
+function geom(ph) {
+  const ankle = { x: CENTER.x - R * Math.cos(ph), y: CENTER.y + R * Math.sin(ph) };
+  // Knie per Kosinussatz (Ober- und Unterschenkel je L), Knie zeigt nach vorne
+  const dx = ankle.x - HIP.x, dy = ankle.y - HIP.y, d = Math.hypot(dx, dy);
+  const a = Math.acos(d / (2 * L)), base = Math.atan2(dy, dx);
+  const knee = { x: HIP.x + L * Math.cos(base + a), y: HIP.y + L * Math.sin(base + a) };
+  // Sprunggelenk: Fuß um ANKLE_MID ± ANKLE_AMP gegen den Unterschenkel gedreht, nach vorne
+  const ankleAngle = ANKLE_MID + ANKLE_AMP * Math.sin(ph);
+  const footDir = dirOf(ankle, knee) - ankleAngle;
+  return {
+    hip: HIP, knee, ankle, shoulder: SHOULDER_PT, elbow: ELBOW_PT, wrist: WRIST_PT, nose: NOSE_PT,
+    toe: polar(ankle, footDir, TOE_LEN), heel: polar(ankle, footDir + 180, HEEL_LEN), footDir,
+  };
+}
+
+// fps: Abtastrate in Bildern pro Sekunde Videozeit (Standard 30); rpm: echte Trittfrequenz.
+// mirror: Bild gespiegelt -> Fahrt nach rechts, kameranah ist dann die rechte Körperseite.
+// tweak(i, near): optionaler Eingriff in die kameranahen Punkte von Frame i (z. B. Confidence senken)
+function makeAnalysis(videoSeconds, videoToReal, fps = FPS, rpm = RPM, mirror = false, tweak = null) {
   const raw = [];
+  const mx = (p) => (mirror ? { x: SCENE_W - p.x, y: p.y } : p);
   for (let i = 0; i < Math.round(videoSeconds * fps); i++) {
-    const tReal = videoToReal((i + 0.5) / fps);
-    // Fahrt nach links: vorne = kleineres x; Phase 0 = vorne, steigt beim Treten
-    const ph = 2 * Math.PI * (rpm / 60) * tReal;
-    const ankle = { x: CENTER.x - R * Math.cos(ph), y: CENTER.y + R * Math.sin(ph) };
-    // Knie per Kosinussatz (Ober- und Unterschenkel je L), Knie zeigt nach vorne
-    const dx = ankle.x - HIP.x, dy = ankle.y - HIP.y, d = Math.hypot(dx, dy);
-    const a = Math.acos(d / (2 * L)), base = Math.atan2(dy, dx);
-    const knee = { x: HIP.x + L * Math.cos(base + a), y: HIP.y + L * Math.sin(base + a) };
-    let toe = { x: ankle.x - 70, y: ankle.y + 15 };
-    const heel = { x: ankle.x + 25, y: ankle.y + 10 };
-    if (i % 50 === 7) toe = { x: ankle.x + 60, y: ankle.y };     // Fußspitze hinter Ferse
-    if (i % 50 === 23) toe = { x: ankle.x - 200, y: ankle.y };   // Fuß viel zu lang
-    const P = (p, c) => ({ x: p.x, y: p.y, confidence: c });
+    const g = geom(phaseAt(i, fps, videoToReal, rpm));
+    let toe = g.toe;
+    if (i % 50 === 7) toe = { x: g.heel.x + 40, y: g.heel.y };   // Fußspitze hinter Ferse
+    if (i % 50 === 23) toe = polar(g.ankle, g.footDir, 400);    // Fuß viel zu lang
+    const P = (p, c) => ({ ...mx(p), confidence: c });
     const side = (c) => ({
-      hip: P(HIP, c), knee: P(knee, c), ankle: P(ankle, c), heel: P(heel, c), toe: P(toe, c),
-      shoulder: P({ x: 330, y: 250 }, c), elbow: P({ x: 280, y: 300 }, c), wrist: P({ x: 230, y: 340 }, c),
+      hip: P(g.hip, c), knee: P(g.knee, c), ankle: P(g.ankle, c), heel: P(g.heel, c), toe: P(toe, c),
+      shoulder: P(g.shoulder, c), elbow: P(g.elbow, c), wrist: P(g.wrist, c),
     });
-    raw.push({ left: side(0.95), right: side(0.55), nose: P({ x: 280, y: 180 }, 0.9) });
+    const near = side(0.95), far = side(0.55);
+    tweak?.(i, near);
+    raw.push(mirror ? { left: far, right: near, nose: P(g.nose, 0.9) } : { left: near, right: far, nose: P(g.nose, 0.9) });
   }
   return {
-    fps, sampling: { fps, source: "detected", nativeFps: fps }, raw, times: [], duration: videoSeconds, truncated: false, width: 1000, height: 1000,
+    fps, sampling: { fps, source: "detected", nativeFps: fps }, raw, times: [], duration: videoSeconds, truncated: false, width: SCENE_W, height: 1000,
     model: {}, timing: {}, camera: { checked: false, reason: "" },
+  };
+}
+
+// Kurbelphase in Frame i (Bildmitte)
+function phaseAt(i, fps, videoToReal, rpm) {
+  return 2 * Math.PI * (rpm / 60) * videoToReal((i + 0.5) / fps);
+}
+
+// --- Erwartete Werte, unabhängig von der App aus der wahren Geometrie berechnet ---
+const angle3 = (a, b, c) => {   // Winkel an b, eigene Rechnung (nicht aus metrics.js)
+  const d = Math.abs(dirOf(b, a) - dirOf(b, c)) % 360;
+  return d > 180 ? 360 - d : d;
+};
+// Hüftwinkel am OT: kleinster Wert über eine dichte Umdrehung
+let HIP_MIN = Infinity;
+for (let k = 0; k < 3600; k++) { const g = geom((2 * Math.PI * k) / 3600); HIP_MIN = Math.min(HIP_MIN, angle3(g.shoulder, g.hip, g.knee)); }
+
+// Erwartung je Metrik, aus der wahren Geometrie: UT = Phase 90°, 3 Uhr = Phase 0
+const UT = geom(Math.PI / 2), FRONT = geom(0);
+function expectedValues() {   // gilt für jede Abtastrate und jeden Zeitlupenfaktor
+  return {
+    kneeFlexionUT: EXPECTED_KNEE,
+    hipAngleOT: HIP_MIN,
+    backAngle: BACK,
+    shoulderAngle: SHOULDER,
+    elbowAngle: ELBOW,
+    ankleMin: ANKLE_MID - ANKLE_AMP,
+    ankleMax: ANKLE_MID + ANKLE_AMP,
+    ankleRange: 2 * ANKLE_AMP,
+    // positiv = Fußspitze tiefer als Ferse (y nach unten)
+    footAngleUT: (Math.atan2(UT.toe.y - UT.heel.y, Math.abs(UT.toe.x - UT.heel.x)) * 180) / Math.PI,
+    // Fahrt nach links: vorne = kleineres x. px -> mm über Kurbelradius R ≙ Kurbellänge
+    kneeOverAnkle: ((FRONT.ankle.x - FRONT.knee.x) * CONFIG.metrics.crankLengthDefaultMm) / R,
   };
 }
 
@@ -90,6 +156,17 @@ function check(name, expected, actual, ok) {
 }
 const near = (a, b, tol) => a != null && Math.abs(a - b) <= tol;
 const f1 = (x) => (x == null ? "–" : x.toFixed(1));
+const f2 = (x) => (x == null ? "–" : x.toFixed(2));
+
+// Alle seitlichen Metriken gegen die erwarteten Werte prüfen (Toleranz 1°, bzw. 5 mm)
+function checkMetrics(R, exp) {
+  for (const def of SIDE_METRICS) {
+    const v = R.m.values[def.key].median, tol = def.unit === "mm" ? 5 : 1;
+    check(def.label, `${f1(exp[def.key])} ± ${tol} ${def.unit}`, f1(v), near(v, exp[def.key], tol));
+  }
+  const missing = SIDE_METRICS.filter((d) => R.m.values[d.key].n !== R.m.cycles.length).map((d) => d.key);
+  check("Jede Metrik in allen Zyklen messbar", "ja", missing.length ? `nein: ${missing.join(", ")}` : "ja", missing.length === 0);
+}
 
 try {
   // A: Echtzeit, 20 s
@@ -100,10 +177,10 @@ try {
   check("Zeitlupenfaktor", "1 (Echtzeit)", A.p.timeScale.factor, A.p.timeScale.factor === 1);
   check("Tret-Zyklen", "28–30", A.m.cycles.length, A.m.cycles.length >= 28 && A.m.cycles.length <= 30);
   check("Trittfrequenz Median", "90 ± 1 U/min", f1(A.m.cadence.median), near(A.m.cadence.median, 90, 1));
-  check("Kniebeugung am UT", `${EXPECTED_KNEE.toFixed(1)} ± 1°`, f1(A.m.kneeFlexionUT.median), near(A.m.kneeFlexionUT.median, EXPECTED_KNEE, 1));
   check("Unplausible Fußpunkte", "24 (12 + 12)", `${A.p.quality.foot.invalid} (${A.p.quality.foot.behind} + ${A.p.quality.foot.length})`,
     A.p.quality.foot.behind === 12 && A.p.quality.foot.length === 12);
   check("Fußspitze nach Interpolation gültig", "100 %", `${Math.round(A.p.quality.points.toe.validRate * 100)} %`, A.p.quality.points.toe.validRate === 1);
+  checkMetrics(A, expectedValues());
 
   // B: dieselbe Bewegung, 8× Zeitlupe (160 s Video, 4800 Frames)
   // 90 U/min in 8× -> 11,25 U/min Videozeit: 4× (45) und 8× (90) liegen beide in 40–140 -> nachfragen
@@ -121,7 +198,7 @@ try {
     B.p.timeScale.factor === 8 && B.p.timeScale.source === "manual" && !B.p.timeScale.pending);
   check("Tret-Zyklen gleich wie A", A.m.cycles.length, B.m.cycles.length, B.m.cycles.length === A.m.cycles.length);
   check("Trittfrequenz gleich wie A", f1(A.m.cadence.median), f1(B.m.cadence.median), near(B.m.cadence.median, A.m.cadence.median, 1));
-  check("Kniebeugung am UT gleich wie A", f1(A.m.kneeFlexionUT.median), f1(B.m.kneeFlexionUT.median), near(B.m.kneeFlexionUT.median, A.m.kneeFlexionUT.median, 1));
+  checkMetrics(B, expectedValues());
 
   // C: 4× Zeitlupe
   section("C: dieselbe Bewegung als 4× Zeitlupe (80 s Video)");
@@ -168,10 +245,48 @@ try {
   check("Bildrate für Filter/Zyklen", 60, F.p.fps, F.p.fps === 60);
   check("Tret-Zyklen gleich wie A", A.m.cycles.length, F.m.cycles.length, Math.abs(F.m.cycles.length - A.m.cycles.length) <= 1);
   check("Trittfrequenz", "90 ± 1 U/min", f1(F.m.cadence.median), near(F.m.cadence.median, 90, 1));
-  check("Kniebeugung am UT", `${EXPECTED_KNEE.toFixed(1)} ± 1°`, f1(F.m.kneeFlexionUT.median), near(F.m.kneeFlexionUT.median, EXPECTED_KNEE, 1));
   check("Unplausible Fußpunkte", "48 (24 + 24)", `${F.p.quality.foot.invalid} (${F.p.quality.foot.behind} + ${F.p.quality.foot.length})`,
     F.p.quality.foot.behind === 24 && F.p.quality.foot.length === 24);
   check("Fußspitze nach Interpolation gültig", "100 %", `${Math.round(F.p.quality.points.toe.validRate * 100)} %`, F.p.quality.points.toe.validRate === 1);
+  checkMetrics(F, expectedValues());
+
+  // J: wie A, aber gespiegelt: Fahrt nach rechts, kameranah = rechte Körperseite.
+  // Alle Metriken (inkl. Vorzeichen von Fußwinkel und Knie vor/hinter Knöchel) müssen gleich sein.
+  section("J: gespiegelt – dieselbe Person, Fahrtrichtung nach rechts (20 s)");
+  const J = run(makeAnalysis(20, (t) => t, FPS, RPM, true));
+  check("Fahrtrichtung automatisch", "right", J.p.facingAuto, J.p.facingAuto === "right");
+  check("Kameranahe Körperseite", "right", J.p.bodySide, J.p.bodySide === "right");
+  const farWarn = J.p.warnings.some((w) => w.text.includes("kameraferne Seite"));
+  check("Keine Warnung „kameraferne Seite sicherer“", "keine", farWarn ? "vorhanden" : "keine", !farWarn);
+  check("Tret-Zyklen gleich wie A", A.m.cycles.length, J.m.cycles.length, J.m.cycles.length === A.m.cycles.length);
+  for (const def of SIDE_METRICS) {
+    const a = A.m.values[def.key].median, j = J.m.values[def.key].median;
+    check(`${def.label} gleich wie A`, `${f2(a)} ${def.unit}`, f2(j), near(j, a, 0.01));
+  }
+
+  // K: Knie fehlt zeitweise – Gründe für Lücken (Tooltip) und Auswirkung auf die Metriken
+  section("K: Knie zeitweise unsicher oder verrutscht (wie A, 30 fps, Lücken bis 0,1 s = 3 Frames werden gefüllt)");
+  const K = run(makeAnalysis(20, (t) => t, FPS, RPM, false, (i, near) => {
+    if (i >= 200 && i <= 214) near.knee.confidence = 0.3;                 // 0,5 s unsicher
+    if (i === 300 || i === 301) near.knee.confidence = 0.3;               // kurz unsicher
+    if (i === 400 || i === 401) near.knee.confidence = 0.3;               // unsicher …
+    if (i === 402 || i === 403) near.knee.x += 150;                       // … dann verrutscht
+  }));
+  const kMiss = K.p.missing.knee;
+  const range = (a, b) => Array.from({ length: b - a + 1 }, (_, k) => kMiss[a + k] ?? "–").join(", ");
+  check("Lange Lücke: Grund „unsicher“ (Frames 200–214)", "15 × lowConf",
+    `${kMiss.slice(200, 215).filter((r) => r === "lowConf").length} × lowConf`, kMiss.slice(200, 215).every((r) => r === "lowConf"));
+  check("Kniebeugung in der langen Lücke", "nicht messbar", K.m.kneeSeries.slice(200, 215).every((v) => v == null) ? "nicht messbar" : "Werte vorhanden",
+    K.m.kneeSeries.slice(200, 215).every((v) => v == null));
+  check("Kurze Lücke (2 Frames) gefüllt, kein Grund", "–, –", range(300, 301),
+    kMiss[300] == null && kMiss[301] == null && K.p.points.knee[300]?.interpolated === true);
+  check("Gemischte Lücke (4 Frames): Gründe je Frame", "lowConf, lowConf, outlier, outlier", range(400, 403),
+    range(400, 403) === "lowConf, lowConf, outlier, outlier");
+  check("Andere Frames ohne Grund", 0, kMiss.filter((r, i) => r && !(i >= 200 && i <= 214) && !(i >= 400 && i <= 403)).length,
+    kMiss.every((r, i) => !r || (i >= 200 && i <= 214) || (i >= 400 && i <= 403)));
+  const hipN = K.m.values.hipAngleOT.n;
+  check("Hüftwinkel OT: Zyklen mit langer Lücke zählen nicht (< 80 % gültig)", `< ${K.m.cycles.length}`, `${hipN} / ${K.m.cycles.length}`, hipN < K.m.cycles.length);
+  check("Hüftwinkel OT trotzdem richtig", `${f1(HIP_MIN)} ± 1°`, f1(K.m.values.hipAngleOT.median), near(K.m.values.hipAngleOT.median, HIP_MIN, 1));
 
   // H: eindeutige Zeitlupe: 56 U/min in 8× -> 7 U/min Videozeit; nur 8× (56) liegt in 40–140 (4× = 28)
   section("H: eindeutige 8× Zeitlupe (56 U/min, 120 s Video)");

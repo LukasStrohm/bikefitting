@@ -184,6 +184,7 @@ export function processAnalysis(analysis, config, overrides = {}) {
     facingSource,      // "auto" | "manual" | "fallback"
     bodySide: nearSide, // kameranahe = ausgewertete Körperseite, wird gespeichert
     points: prep.points, // {hip: [{x, y, interpolated} | null, …], …} – nur kameranah
+    missing: prep.missing, // {hip: [Grund | null, …], …} – Grund, wo der Punkt am Ende fehlt
     quality,
     warnings: buildWarnings(analysis, quality, facingSource, timeScale, a),
   };
@@ -218,16 +219,25 @@ function preparePoints(analysis, config, nearSide, facing, fps) {
   const n = raw.length;
 
   // --- Confidence-Filter (nur kameranah) ---
+  // reason[name][i]: warum der Punkt in Frame i verworfen wurde (für den Diagramm-Tooltip)
+  //   "noPose" = keine Person erkannt, "lowConf" = unsicher erkannt,
+  //   "foot" = Fußpunkte unplausibel, "outlier" = als Ausreißer entfernt
   const series = {};
+  const reason = {};
   for (const name of KEYPOINT_NAMES) {
-    series[name] = raw.map((pose) => {
+    reason[name] = raw.map((pose) =>
+      !pose ? "noPose" : pose[nearSide][name].confidence < a.minConfidence ? "lowConf" : null);
+    series[name] = raw.map((pose, i) => {
       const p = pose?.[nearSide][name];
-      return p && p.confidence >= a.minConfidence ? { x: p.x, y: p.y } : null;
+      return reason[name][i] ? null : { x: p.x, y: p.y };
     });
   }
 
   // --- Fuß-Plausibilität: Fußspitze vor Ferse, Fußlänge nahe am Median ---
   const foot = checkFoot(series.heel, series.toe, facing, a.foot.maxLengthDeviationRel);
+  for (const name of ["heel", "toe"]) {
+    foot[name].forEach((p, i) => { if (!p && series[name][i]) reason[name][i] = "foot"; });
+  }
   series.heel = foot.heel;
   series.toe = foot.toe;
 
@@ -237,6 +247,7 @@ function preparePoints(analysis, config, nearSide, facing, fps) {
   const maxGap = Math.max(0, Math.round(a.maxGapSeconds * fps));
 
   const points = {};
+  const missing = {};
   const pointStats = {};
   for (const name of KEYPOINT_NAMES) {
     const confident = raw.filter((pose) => pose && pose[nearSide][name].confidence >= a.minConfidence).length;
@@ -244,11 +255,14 @@ function preparePoints(analysis, config, nearSide, facing, fps) {
     let outliers = 0;
     if (thighNear) {
       const r = removeOutliers(cur, halfWindow, a.outlierMaxDeviationRel * thighNear);
+      r.series.forEach((p, i) => { if (!p && cur[i]) reason[name][i] = "outlier"; });
       cur = r.series;
       outliers = r.removed;
     }
     const filled = fillGaps(cur, maxGap);
     points[name] = smoothSeries(filled.series, fps, a.smoothingCutoffHz);
+    // Grund nur dort behalten, wo der Punkt am Ende fehlt (Lücke zu lang zum Füllen)
+    missing[name] = points[name].map((p, i) => (p ? null : reason[name][i]));
     pointStats[name] = {
       confidentRate: confident / n,
       footInvalid: name === "heel" || name === "toe" ? foot.invalid : null,
@@ -266,6 +280,7 @@ function preparePoints(analysis, config, nearSide, facing, fps) {
 
   return {
     points,
+    missing,
     quality: {
       frames: n,
       validFrames,

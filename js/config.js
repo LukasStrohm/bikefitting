@@ -58,6 +58,15 @@ export const CONFIG = {
     minCycles: 5,            // weniger erkannte Zyklen -> Warnung
   },
 
+  // Seitliche Metriken (je gültigem Zyklus, dann Median + IQR über die Zyklen)
+  metrics: {
+    // Werte über einen ganzen Zyklus (Min/Max/Median) nur, wenn so viele Frames die nötigen Punkte haben
+    minCycleCoverage: 0.8,
+    // Maßstab px -> mm: Durchmesser der Knöchel-Bahn ≈ 2 × Kurbellänge (Näherung).
+    // Bis zur Eingabe der Kurbellänge (Meilenstein 4) wird dieser Wert angenommen.
+    crankLengthDefaultMm: 172.5,
+  },
+
   // Zeitlupe + Tempowechsel. Die Videodatei sagt nicht, ob sie gestreckt ist –
   // die App schätzt es aus der Dauer der Kurbelumdrehungen (in Videozeit).
   slowMotion: {
@@ -105,6 +114,40 @@ export const CONFIG = {
     lineWidth: 3,
   },
 };
+
+// Evidenz-Labels (siehe CLAUDE.md „Grundprinzip“)
+export const EVIDENCE = {
+  study: { icon: "🟢", label: "Studienbasiert" },
+  rule:  { icon: "🟠", label: "Faustregel" },
+  info:  { icon: "⚪", label: "Nur Info" },
+};
+
+// Seitliche Metriken in Anzeige-Reihenfolge. evidence = aktuelle Einstufung in der Tabelle.
+// Bis Meilenstein 4 (Bewertung mit Zielbereichen) ist alles „info“.
+// Vorzeichen-Konventionen gelten unabhängig von der Fahrtrichtung im Bild.
+export const SIDE_METRICS = [
+  { key: "kneeFlexionUT", label: "Kniebeugung am UT", unit: "°", evidence: "info",
+    note: "180° − Winkel Hüfte–Knie–Knöchel; 0° = Bein gestreckt" },
+  { key: "hipAngleOT", label: "Hüftwinkel am OT", unit: "°", evidence: "info",
+    note: "Winkel Schulter–Hüfte–Knie, kleinster Wert je Umdrehung" },
+  { key: "backAngle", label: "Rückenwinkel", unit: "°", evidence: "info",
+    note: "Linie Hüfte–Schulter zur Waagerechten; 0° = flach, 90° = aufrecht" },
+  { key: "shoulderAngle", label: "Schulterwinkel", unit: "°", evidence: "info",
+    note: "Winkel Hüfte–Schulter–Ellbogen" },
+  { key: "elbowAngle", label: "Ellbogenwinkel", unit: "°", evidence: "info",
+    note: "Winkel Schulter–Ellbogen–Handgelenk; 180° = gestreckt" },
+  { key: "ankleMin", label: "Sprunggelenk Min", unit: "°", evidence: "info",
+    note: "Winkel Knie–Knöchel–Fußspitze, kleinster Wert je Umdrehung; Fußpunkte sind am unsichersten" },
+  { key: "ankleMax", label: "Sprunggelenk Max", unit: "°", evidence: "info",
+    note: "größter Wert je Umdrehung" },
+  { key: "ankleRange", label: "Sprunggelenk Range", unit: "°", evidence: "info",
+    note: "Max − Min je Umdrehung" },
+  { key: "footAngleUT", label: "Fußwinkel am UT", unit: "°", evidence: "info",
+    note: "Linie Ferse–Fußspitze zur Waagerechten; positiv = Fußspitze tiefer als Ferse" },
+  { key: "kneeOverAnkle", label: "Knie vor/hinter dem Knöchel (Näherung)", unit: "mm", evidence: "info",
+    note: "bei 3 Uhr, waagerecht; positiv = Knie vorne. Ersatz für KOPS (Knöchel statt Pedalachse), " +
+      "keine biomechanische Grundlage; Maßstab über die Kurbellänge" },
+];
 
 // Deutsche Bezeichnungen der Punkte für die UI
 export const POINT_LABELS = {

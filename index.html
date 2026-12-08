@@ -25,6 +25,8 @@
           <li><strong>Handy fest abstellen</strong> (Stativ/Hocker), nicht freihand.</li>
           <li>Kamera auf Hüfthöhe, <strong>im rechten Winkel zum Rad</strong>, ca. 2–3 m Abstand, Person in Bildmitte.</li>
           <li>Eng anliegende Kleidung, gutes Licht, ganze Person und Rad im Bild.</li>
+          <li><strong>Kurze, enge Hose, Knie gut sichtbar</strong> – weite oder lange Hosen verdecken das Knie,
+            dann erkennt das Modell es unsicher und es entstehen Lücken in der Messung.</li>
           <li>30–60 s gleichmäßig treten, Hände an den Hoods.</li>
           <li><strong>Videomodus: normales Video mit 60 fps</strong> (Kamera-Einstellungen, z. B. „1080p mit 60 fps“) – das ist die Empfehlung.</li>
           <li>Zeitlupe geht auch: Die App schätzt den Faktor und fragt nach. Achtung, viele Handys
@@ -107,7 +109,7 @@
           Mit der Maus oder den Pfeiltasten (Diagramm anklicken) lassen sich einzelne Zeitpunkte ansehen.
         </p>
         <div class="chart-wrap">
-          <canvas id="ankle-chart" tabindex="0" aria-label="Diagramm: Knöchel-Höhe über die Videozeit mit Tret-Zyklen; Werte in der Tabelle darunter"></canvas>
+          <canvas id="ankle-chart" class="time-chart" tabindex="0" aria-label="Diagramm: Knöchel-Höhe über die Videozeit mit Tret-Zyklen; Werte in der Tabelle darunter"></canvas>
           <div id="chart-tooltip" class="chart-tooltip" role="status" hidden></div>
         </div>
         <div id="diagnose-table"></div>
@@ -122,6 +124,24 @@
         <p id="fps-info" class="status"></p>
       </details>
       <div id="comparison"></div>
+    </section>
+
+    <section class="card" id="metrics-card" hidden>
+      <h2>3. Metriken (kameranahe Seite)</h2>
+      <p class="hint small">
+        Je Metrik der Median über alle ausgewerteten Tret-Zyklen, dazu die Streuung (IQR = Bereich der mittleren 50 %).
+        Bewertung mit Zielbereichen und Empfehlungen folgen in Meilenstein 4 – bis dahin ist alles ⚪ nur Info.
+      </p>
+      <div id="metrics-table"></div>
+      <h3>Kniebeugung über die Zeit</h3>
+      <p class="hint small">
+        ● UT (Fuß unten), ○ OT (Fuß oben); grün mit ✓ = ausgewertet, orange mit ✗ = verworfen.
+        Mit der Maus oder den Pfeiltasten (Diagramm anklicken) lassen sich einzelne Zeitpunkte ansehen.
+      </p>
+      <div class="chart-wrap">
+        <canvas id="knee-chart" class="time-chart" tabindex="0" aria-label="Diagramm: Kniebeugung in Grad über die Videozeit mit UT und OT je Tret-Zyklus; Medianwerte in der Tabelle darüber"></canvas>
+        <div id="knee-tooltip" class="chart-tooltip" role="status" hidden></div>
+      </div>
     </section>
   </main>
 

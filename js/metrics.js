@@ -1,5 +1,6 @@
 // Winkel, Tret-Zyklen und Metriken aus den aufbereiteten Punkten (nur kameranahe Seite)
 import { summarize, median } from "./filter.js";
+import { SIDE_METRICS } from "./config.js";
 
 // Winkel an Punkt b zwischen den Strecken b->a und b->c, in Grad (0..180)
 export function angleDeg(a, b, c) {
@@ -145,14 +146,101 @@ export function kneeFlexion(points, i) {
   return 180 - angleDeg(h, k, a);
 }
 
-// Metriken einer Seitenansicht (wird in Meilenstein 3 erweitert)
-export function computeSideMetrics(processed, config) {
+// Neigung der Strecke a->b zur Waagerechten, in Grad. dir = +1, wenn „vorne“ größeres x ist.
+// Positiv = b liegt höher als a (y zeigt im Bild nach unten). Dadurch gleiche Werte für
+// beide Fahrtrichtungen.
+export function inclineDeg(a, b, dir) {
+  return (Math.atan2(a.y - b.y, (b.x - a.x) * dir) * 180) / Math.PI;
+}
+
+// Maßstab px pro mm: Radius der Knöchel-Bahn ≈ Kurbellänge (Näherung).
+// Radius je Zyklus = mittlerer Abstand der Knöchel-Punkte vom Mittelpunkt der Bahn
+// (robuster als Breite/Höhe, die bei wenigen Bildern pro Umdrehung zu klein ausfallen),
+// dann Median über die Zyklen.
+function pxPerMm(ankle, cycles, crankLengthMm) {
+  const r = cycles.map((c) => {
+    const pts = ankle.slice(c.start, c.end);
+    const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+    const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+    return pts.reduce((s, p) => s + Math.hypot(p.x - cx, p.y - cy), 0) / pts.length;
+  });
+  const m = median(r);
+  return m ? m / crankLengthMm : null;
+}
+
+// Lage eines Extremwerts zwischen zwei Frames: Parabel durch drei Nachbarwerte.
+// Ergebnis: Versatz in Frames relativ zum mittleren Wert (−0,5 … +0,5)
+function peakOffset(v0, v1, v2) {
+  const den = v0 - 2 * v1 + v2;
+  return den ? Math.max(-0.5, Math.min(0.5, (0.5 * (v0 - v2)) / den)) : 0;
+}
+
+// Wert fn(i) am genauen Zeitpunkt eines Extrems (UT: Knöchel am tiefsten, 3 Uhr: am weitesten
+// vorne), zwischen Frames interpoliert. f = Frame mit dem größten key(i).
+// Grund: Bei 30 fps und 90 U/min dreht die Kurbel 18° pro Frame. Der beste Frame liegt dann
+// bis zu 9° neben dem echten UT, und z. B. die Kniebeugung ändert sich dort um mehrere Grad.
+function atPeak(c, f, key, fn) {
+  if (f - 1 < c.start || f + 1 >= c.end) return fn(f);
+  const d = peakOffset(key(f - 1), key(f), key(f + 1));
+  const g = d < 0 ? f - 1 : f + 1;
+  const a = fn(f), b = fn(g);
+  return a == null || b == null ? a : a + Math.abs(d) * (b - a);
+}
+
+// Alle Metriken EINES Zyklus. null = in diesem Zyklus nicht messbar (Punkte fehlen).
+function cycleValues(P, c, dir, scale, minCoverage) {
+  const has = (i, ...names) => names.every((n) => P[n][i]);
+  // Wert für jeden Frame des Zyklus; nur verwenden, wenn genug Frames gültig sind
+  const over = (names, fn) => {
+    const v = [];
+    for (let i = c.start; i < c.end; i++) if (has(i, ...names)) v.push(fn(i));
+    return v.length >= minCoverage * (c.end - c.start) ? v : null;
+  };
+  const hip = over(["shoulder", "hip", "knee"], (i) => angleDeg(P.shoulder[i], P.hip[i], P.knee[i]));
+  const back = over(["hip", "shoulder"], (i) => inclineDeg(P.hip[i], P.shoulder[i], dir));
+  const shoulder = over(["hip", "shoulder", "elbow"], (i) => angleDeg(P.hip[i], P.shoulder[i], P.elbow[i]));
+  const elbow = over(["shoulder", "elbow", "wrist"], (i) => angleDeg(P.shoulder[i], P.elbow[i], P.wrist[i]));
+  const ankle = over(["knee", "ankle", "toe"], (i) => angleDeg(P.knee[i], P.ankle[i], P.toe[i]));
+  const ankleMin = ankle && Math.min(...ankle), ankleMax = ankle && Math.max(...ankle);
+  const atUT = (fn) => atPeak(c, c.ut, (i) => P.ankle[i].y, fn);          // y nach unten: max = tiefster
+  const atFront = (fn) => atPeak(c, c.front, (i) => P.ankle[i].x * dir, fn);
+  return {
+    kneeFlexionUT: atUT((i) => kneeFlexion(P, i)),
+    hipAngleOT: hip && Math.min(...hip),            // geschlossenster Wert (um den OT)
+    backAngle: back && median(back),
+    shoulderAngle: shoulder && median(shoulder),
+    elbowAngle: elbow && median(elbow),
+    ankleMin,
+    ankleMax,
+    ankleRange: ankle && ankleMax - ankleMin,
+    // positiv = Fußspitze tiefer als Ferse -> Neigung Ferse->Fußspitze mit umgekehrtem Vorzeichen
+    footAngleUT: atUT((i) => (has(i, "heel", "toe") ? -inclineDeg(P.heel[i], P.toe[i], dir) : null)),
+    // waagerechter Abstand bei 3 Uhr, positiv = Knie weiter vorne als der Knöchel
+    kneeOverAnkle: scale
+      ? atFront((i) => (has(i, "knee") ? ((P.knee[i].x - P.ankle[i].x) * dir) / scale : null))
+      : null,
+  };
+}
+
+// Metriken einer Seitenansicht. opts.crankLengthMm: Kurbellänge (sonst Standard aus config)
+export function computeSideMetrics(processed, config, opts = {}) {
   const factor = processed.timeScale.factor;
+  const P = processed.points;
+  const dir = processed.facing === "left" ? -1 : 1;
   const { cycles, revolutions } = detectCycles(
-    processed.points, processed.facing, processed.fps, config.cycles, config.slowMotion, factor);
-  const kneeAtUT = cycles
-    .map((c) => kneeFlexion(processed.points, c.ut))
-    .filter((v) => v != null);
+    P, processed.facing, processed.fps, config.cycles, config.slowMotion, factor);
+
+  const crankLengthMm = opts.crankLengthMm ?? config.metrics.crankLengthDefaultMm;
+  const scale = pxPerMm(P.ankle, cycles, crankLengthMm);
+  for (const c of cycles) c.values = cycleValues(P, c, dir, scale, config.metrics.minCycleCoverage);
+
+  // Median + IQR je Metrik über die Zyklen, in denen sie messbar war
+  const values = {};
+  for (const { key } of SIDE_METRICS) {
+    values[key] = summarize(cycles.map((c) => c.values[key]).filter((v) => v != null));
+  }
+  // Kniebeugung für jeden Frame (Diagramm)
+  const kneeSeries = P.knee.map((_, i) => kneeFlexion(P, i));
 
   const warnings = [];
   const vt = (frame) => (frame / processed.videoFps).toFixed(1).replace(".", ",");
@@ -170,10 +258,12 @@ export function computeSideMetrics(processed, config) {
     warnings.push({ level: "warn", text: `Nur ${cycles.length} vollständige Tret-Zyklen ausgewertet (mind. ${config.cycles.minCycles} empfohlen). Länger und gleichmäßig treten, Fuß/Knöchel gut sichtbar. Gründe unter „Diagnose“.` });
   }
   return {
-    cycles,
+    cycles,            // akzeptierte Zyklen, je Zyklus c.values = Einzelwerte
     revolutions,       // alle Umdrehungen inkl. verworfener (mit Grund) – für die Diagnose
     cadence: summarize(cycles.map((c) => c.rpm)),
-    kneeFlexionUT: summarize(kneeAtUT),
+    values,            // je Metrik {n, median, q1, q3, iqr}
+    kneeSeries,        // Kniebeugung je Frame (null = nicht messbar)
+    scale: { pxPerMm: scale, crankLengthMm, crankSource: opts.crankLengthMm ? "input" : "default" },
     warnings,
   };
 }

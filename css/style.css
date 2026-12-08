@@ -167,7 +167,7 @@ details > summary { cursor: pointer; font-weight: 600; color: #1f6feb; }
 
 /* Diagnose-Diagramm */
 .chart-wrap { position: relative; }
-#ankle-chart { display: block; width: 100%; height: 300px; outline-offset: 2px; }
+.time-chart { display: block; width: 100%; height: 300px; outline-offset: 2px; }
 .chart-tooltip {
   position: absolute;
   max-width: 22rem;
@@ -180,4 +180,8 @@ details > summary { cursor: pointer; font-weight: 600; color: #1f6feb; }
   pointer-events: none;
 }
 tr.rejected td:last-child { color: #8a4b1f; }
-.metric-preview { background: #f4f5f7; padding: 0.5rem 0.8rem; border-radius: 6px; }
+
+/* Metrik-Tabelle: Hinweisspalte links ausgerichtet, Evidenz nicht umbrechen */
+.metrics-table td.note { text-align: left; color: #555; font-size: 0.85rem; }
+.metrics-table td.evidence { white-space: nowrap; text-align: left; }
+.metrics-table td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }

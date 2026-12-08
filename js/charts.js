@@ -1,9 +1,11 @@
-// Diagramme (Canvas). Diagnose: Höhe des kameranahen Knöchels über die Videozeit,
-// mit Umdrehungsgrenzen, UT/OT und verworfenen Umdrehungen samt Grund.
+// Diagramme (Canvas): ein Wert über die Videozeit, mit Umdrehungsgrenzen, UT/OT und
+// verworfenen Umdrehungen samt Grund. Genutzt für
+//   - Diagnose: Höhe des kameranahen Knöchels
+//   - Metriken: Kniebeugung
 
 // Farben: Status-Farben nur mit Form + Text (✓/✗), nie allein
 const C = {
-  line: "#1f6feb",          // Knöchel-Kurve
+  line: "#1f6feb",          // Kurve
   ok: "#0aac23",            // ausgewertete Umdrehung
   rejected: "#f18a59",      // verworfene Umdrehung (kein Rot – Rot ist für Fehler)
   rejectedBand: "rgba(241, 138, 89, 0.10)",
@@ -14,16 +16,27 @@ const C = {
 };
 const M = { left: 64, right: 16, top: 28, bottom: 40 };  // Ränder in CSS-Pixeln
 
-// data: { ankle: [{x, y} | null], videoFps, revolutions: [{start, end, ut, ot, accepted, reason, rpm}] }
+// data: {
+//   values: [Zahl | null] je Frame, videoFps, revolutions: [{start, end, ut, ot, accepted, reason, rpm}],
+//   higherIsUp: true = große Werte oben (Grad); false = kleine Werte oben (Bild-y: oben im Bild)
+//   axis: "deg" (Achse in Grad) | {top, bottom} (nur Beschriftung oben/unten, z. B. Pixel ohne Maßstab)
+//   valueText: (v) => Text für den Tooltip, oder null
+//   gapText: (i) => Text für Frame i, wenn dort kein Wert vorliegt (welcher Punkt fehlt, warum), oder null
+// }
 // Gibt eine Funktion zurück, die das Diagramm neu zeichnet (z. B. bei Größenänderung).
-export function createAnkleChart(canvas, tooltip, data) {
+export function createTimeChart(canvas, tooltip, data) {
   const ctx = canvas.getContext("2d");
   let hover = null; // Frame unter dem Mauszeiger / Tastatur-Fokus
 
-  const ys = data.ankle.filter(Boolean).map((p) => p.y);
-  const yMin = Math.min(...ys), yMax = Math.max(...ys);
-  const pad = (yMax - yMin) * 0.12 || 1;
-  const n = data.ankle.length;
+  const vals = data.values.filter((v) => v != null);
+  let vMin = Math.min(...vals), vMax = Math.max(...vals);
+  if (!vals.length) { vMin = 0; vMax = 1; }
+  const pad = (vMax - vMin) * 0.12 || 1;
+  let lo = vMin - pad, hi = vMax + pad;
+  // Gradachse: auf „schöne“ Schritte runden
+  const degStep = data.axis === "deg" ? [1, 2, 5, 10, 20, 30, 45].find((s) => (hi - lo) / s <= 8) ?? 90 : null;
+  if (degStep) { lo = Math.floor(lo / degStep) * degStep; hi = Math.ceil(hi / degStep) * degStep; }
+  const n = data.values.length;
   const tMax = n / data.videoFps;
 
   // Umdrehung, zu der ein Frame gehört
@@ -31,8 +44,10 @@ export function createAnkleChart(canvas, tooltip, data) {
 
   let W = 0, H = 0;
   const X = (i) => M.left + ((i / data.videoFps) / tMax) * (W - M.left - M.right);
-  // oben im Diagramm = Fuß oben im Bild (kleines y)
-  const Y = (y) => M.top + ((y - (yMin - pad)) / (yMax - yMin + 2 * pad)) * (H - M.top - M.bottom);
+  const Y = (v) => {
+    const f = (v - lo) / (hi - lo);                        // 0 = kleinster Wert
+    return M.top + (data.higherIsUp ? 1 - f : f) * (H - M.top - M.bottom);
+  };
   const frameAtX = (px) => Math.round(((px - M.left) / (W - M.left - M.right)) * tMax * data.videoFps);
 
   function draw() {
@@ -67,10 +82,19 @@ export function createAnkleChart(canvas, tooltip, data) {
     }
     ctx.fillText("Videozeit", (M.left + W - M.right) / 2, H - 6);
 
-    // y-Achse: nur „oben/unten“ – Pixelwerte wären ohne Maßstab bedeutungslos
+    // y-Achse: Grad mit Gitterlinien, oder nur „oben/unten“
     ctx.textAlign = "right";
-    ctx.fillText("Fuß oben", M.left - 8, M.top + 10);
-    ctx.fillText("Fuß unten", M.left - 8, H - M.bottom - 4);
+    if (degStep) {
+      for (let v = lo; v <= hi + 1e-9; v += degStep) {
+        const y = Y(v);
+        ctx.strokeStyle = C.grid;
+        ctx.beginPath(); ctx.moveTo(M.left, y); ctx.lineTo(W - M.right, y); ctx.stroke();
+        ctx.fillText(`${v}°`, M.left - 8, y + 4);
+      }
+    } else {
+      ctx.fillText(data.axis.top, M.left - 8, M.top + 10);
+      ctx.fillText(data.axis.bottom, M.left - 8, H - M.bottom - 4);
+    }
 
     // Grenzen der Umdrehungen (9 Uhr)
     ctx.setLineDash([3, 3]);
@@ -80,14 +104,14 @@ export function createAnkleChart(canvas, tooltip, data) {
     }
     ctx.setLineDash([]);
 
-    // Knöchel-Kurve (Lücken bleiben offen)
+    // Kurve (Lücken bleiben offen)
     ctx.strokeStyle = C.line;
     ctx.lineWidth = 2;
     ctx.beginPath();
     let on = false;
-    data.ankle.forEach((p, i) => {
-      if (!p) { on = false; return; }
-      if (on) ctx.lineTo(X(i), Y(p.y)); else ctx.moveTo(X(i), Y(p.y));
+    data.values.forEach((v, i) => {
+      if (v == null) { on = false; return; }
+      if (on) ctx.lineTo(X(i), Y(v)); else ctx.moveTo(X(i), Y(v));
       on = true;
     });
     ctx.stroke();
@@ -96,8 +120,8 @@ export function createAnkleChart(canvas, tooltip, data) {
     ctx.textAlign = "center";
     for (const r of data.revolutions) {
       const col = r.accepted ? C.ok : C.rejected;
-      marker(X(r.ut), Y(data.ankle[r.ut].y), col, true);
-      marker(X(r.ot), Y(data.ankle[r.ot].y), col, false);
+      if (data.values[r.ut] != null) marker(X(r.ut), Y(data.values[r.ut]), col, true);
+      if (data.values[r.ot] != null) marker(X(r.ot), Y(data.values[r.ot]), col, false);
       // Beschriftung nur, wenn genug Platz ist (sonst Tooltip/Tabelle)
       if (X(r.end) - X(r.start) >= 40) {
         ctx.fillStyle = C.textStrong;
@@ -107,8 +131,8 @@ export function createAnkleChart(canvas, tooltip, data) {
     }
 
     // Fadenkreuz am Hover-Frame
-    if (hover != null && data.ankle[hover]) {
-      const x = X(hover), y = Y(data.ankle[hover].y);
+    if (hover != null && data.values[hover] != null) {
+      const x = X(hover), y = Y(data.values[hover]);
       ctx.strokeStyle = "#999";
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(x, M.top); ctx.lineTo(x, H - M.bottom); ctx.stroke();
@@ -139,6 +163,13 @@ export function createAnkleChart(canvas, tooltip, data) {
     const strong = document.createElement("strong");
     strong.textContent = `${t} s`;
     tooltip.append(strong, document.createTextNode(" Videozeit"));
+    const v = data.values[hover];
+    const text = v != null ? data.valueText?.(v) : data.gapText?.(hover);
+    if (text) {
+      const line = document.createElement("div");
+      line.textContent = text;
+      tooltip.append(line);
+    }
     const line2 = document.createElement("div");
     line2.textContent = r
       ? `Umdrehung ${k + 1}: ${r.accepted ? "✓ ausgewertet" : "✗ verworfen"}, ${Math.round(r.rpm)} U/min` +

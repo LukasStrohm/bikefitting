@@ -60,6 +60,7 @@ tests/synthetic.html Synthetischer Test der Pipeline (Live Server öffnen, grün
   - **Handy fest abstellen (Stativ/Hocker), nicht freihand**
   - Kamera auf Hüfthöhe, **im rechten Winkel zum Rad**, ca. 2–3 m Abstand, Person in Bildmitte (Linsenverzerrung am Rand)
   - Eng anliegende Kleidung, gutes Licht, ganze Person + Rad im Bild
+  - **Kurze, enge Hose, Knie gut sichtbar** (sonst unsichere Knie-Erkennung → Lücken)
   - Optional: farbige Klebepunkte auf Trochanter, seitlichem Kniegelenk, Außenknöchel, Schulter, Ellbogen, Handgelenk
   - 30–60 s gleichmäßig treten, Hände an den Hoods
   - **Videomodus: normales Video mit 60 fps als Standard-Empfehlung.** Zeitlupe nur als Option, mit Hinweis: Die App schätzt den Faktor und fragt nach; iPhone-Zeitlupen laufen am Anfang/Ende in Normaltempo, diese Teile werden nicht ausgewertet.
@@ -136,14 +137,24 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 7. Profile, Speichern, Verlauf, Export/Import, Aufnahme-Anleitung, GitHub Pages
 8. Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich
 
-## Stand & Erkenntnisse (nach Meilenstein 2)
-**Erledigt:** Meilenstein 1 + 2. Vorgezogen aus Meilenstein 3: Tret-Zyklen-Erkennung und Kniebeugung am UT (Median + IQR, als „vorläufig, ⚪ nur Info“ angezeigt). Offen für Meilenstein 3: übrige Metriken, Diagramm Kniewinkel.
+## Stand & Erkenntnisse (nach Meilenstein 3)
+**Erledigt:** Meilenstein 1–3. Karte „3. Metriken“: Tabelle aller seitlichen Metriken (Median, IQR, Zyklen n/gesamt, Evidenz-Label, Hinweis; Definitionen in `SIDE_METRICS` in config.js, vorerst alle ⚪) und Diagramm Kniebeugung über die Videozeit mit UT/OT. Einzelwerte je Zyklus in `cycle.values` (für M5). Bewertung/Zielbereiche folgen in M4.
+
+**Metriken – Festlegungen:**
+- Vorzeichen unabhängig von der Fahrtrichtung (`dir`): Rückenwinkel = Neigung Hüfte→Schulter (0° flach, 90° aufrecht); Fußwinkel UT positiv = Fußspitze tiefer als Ferse; „Knie vor/hinter dem Knöchel (Näherung)“ positiv = Knie vorne. KOPS wird mit dem **Knöchel** statt der Pedalachse angenähert (Pedalachse ist kein Modellpunkt).
+- Hüftwinkel OT = kleinster Winkel Schulter–Hüfte–Knie im Zyklus; Rücken/Schulter/Ellbogen = Median im Zyklus; Sprunggelenk Min/Max/Range im Zyklus. Werte über einen Zyklus nur bei ≥ 80 % gültigen Frames (`metrics.minCycleCoverage`).
+- Maßstab px→mm: mittlerer Abstand der Knöchel-Punkte vom Bahnmittelpunkt ≈ Kurbellänge (Breite/Höhe der Bahn fiel bei 20 Bildern/Umdrehung 1–2 % zu klein aus). Kurbellänge bis M4 angenommen (`crankLengthDefaultMm` 172,5), in der Tabelle gekennzeichnet.
+- **UT und 3 Uhr werden zwischen Frames interpoliert** (Parabel durch die drei Knöchel-Werte um das Extrem, Wert linear dazwischen). Gelernt: Bei 30 fps/90 U/min dreht die Kurbel 18° pro Frame; mit Hüfte hinter dem Tretlager lag die Kniebeugung am besten Frame sonst ~3° daneben (39,1° statt 36,3°). Außerdem entschied bei zwei gleich weit vorne liegenden Frames die Rundung (gespiegeltes Video ergab anderen Wert).
 
 **Seitenzuordnung – gelernt:**
 - MediaPipe liefert links/rechts **anatomisch korrekt**, auch in der Seitenansicht. Keine „Korrektur“ von Vertauschungen einbauen. Ein früherer Ansatz (Viterbi-Zuordnung pro Frame mit Tiefe `z`) beruhte auf einer falschen Annahme und wurde verworfen. Ebenso verworfen: Pflichtauswahl der Körperseite beim Upload.
 - Ablauf jetzt: Fahrtrichtung automatisch → `nearSide = facing` → direkt `pose[nearSide]` von MediaPipe verwenden (keine Umbenennung). Confidence nur als Notlösung (Richtung uneindeutig) und als Gegenprobe (Warnung).
 - Kameraferne Seite wird **nie** ausgewertet, nur in der Rohvorschau gezeichnet.
 - Overlay-Farben aktuell: Weiß = Rohausgabe beider Seiten (Vorschau/während Analyse), Orange = kameranahe ausgewertete Seite (unabhängig von links/rechts). In M1/M2 hieß Blau = links, Orange = rechts → das hat einmal verwirrt. Offener Vorschlag: Farbe wieder an die Körperseite koppeln (Blau links, Orange rechts).
+
+**Lücken und ihre Gründe:** `processed.missing[name][i]` = Grund, warum ein Punkt nach dem Filtern fehlt (`noPose`, `lowConf`, `foot`, `outlier`); der Diagramm-Tooltip zeigt ihn in Lücken an. Am echten Testvideo (iPhone 4×): Knie Confidence ok 94 % → Lücken von 0,6–1,4 s Videozeit, Grund `lowConf`.
+
+**Verworfen: Knie mit Confidence 0,3–0,5 über Segmentlängen „retten“** (analog Fuß-Check). Synthetisch geprüft: Längen-Toleranz ±10 % lässt ein quer verschobenes Knie (±20–40 px bei 300 px Oberschenkel) zu 100 % durch → Kniebeugung am UT 7–15° falsch; selbst ±2 % lässt noch 7°-Fehler durch und verwirft schon bei 3 px Rauschen 28 % der richtigen Knie. Grund: Nahe der Streckung ändern sich die Segmentlängen kaum, wenn das Knie quer zur Linie Hüfte–Knöchel wandert. Besser: Aufnahme (kurze enge Hose) und später RTMPose (M8).
 
 **Fuß-Plausibilität:** Ungültige Fußpunkte (Spitze nicht vor Ferse, Länge > 30 % vom Median) werden nur bis `maxGapSeconds` (0,1 s) interpoliert; längere Lücken bleiben bewusst leer.
 
@@ -166,7 +177,7 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 - Bildraten-Messung am echten Video (Headless-Chrome): 30 fps erkannt, Video danach wieder pausiert an der alten Stelle.
 
 **Tests:**
-- **Tests liegen in `/tests`** und gehören ins Repo. `tests/synthetic.html` erzeugt künstliche Bewegungen (Echtzeit, 8×, 4×, Zeitlupe mit Normaltempo-Rändern, falscher manueller Faktor, mehrdeutiger Faktor → Rückfrage, eindeutige Zeitlupe → automatisch, Faktorvorschlag wie beim echten Testvideo, Echtzeit mit 60 fps, Bildraten-Erkennung aus Zeitstempeln und Wahl der Abtastrate) und prüft sie mit den echten Modulen; Ergebnis grün/rot pro Prüfung, im Titel „PASS n/n“ bzw. „FAIL“. Nach Änderungen an analysis/metrics/filter immer laufen lassen.
+- **Tests liegen in `/tests`** und gehören ins Repo. `tests/synthetic.html` erzeugt künstliche Bewegungen (Echtzeit, 8×, 4×, Zeitlupe mit Normaltempo-Rändern, falscher manueller Faktor, mehrdeutiger Faktor → Rückfrage, eindeutige Zeitlupe → automatisch, Faktorvorschlag wie beim echten Testvideo, Echtzeit mit 60 fps, Bildraten-Erkennung aus Zeitstempeln und Wahl der Abtastrate, gespiegelt = Fahrt nach rechts mit identischen Metriken). Die Testperson ist mit **bekannten Winkeln** konstruiert (realistische Hüftposition hinter dem Tretlager; Rücken 40°, Schulter 90°, Ellbogen 150°, Sprunggelenk 100° ± 15°); Erwartungswerte rechnet der Test unabhängig aus der Geometrie (`geom(ph)`). Er prüft sie mit den echten Modulen; Ergebnis grün/rot pro Prüfung, im Titel „PASS n/n“ bzw. „FAIL“. Nach Änderungen an analysis/metrics/filter immer laufen lassen.
 - **Synthetische Tests immer und nur mit `bash tests/run.sh`** (Git Bash) ausführen – keine eigenen Ad-hoc-Befehle dafür. Das Skript startet `python -m http.server` nur an 127.0.0.1 im Projektordner (Port 8765, änderbar per `PORT=…`), startet Headless-Chrome mit eigenem Profil in `scratchpad/chrome-test-profile` (`--dump-dom --virtual-time-budget=20000`), gibt den Titel („PASS n/n“ / „FAIL …“) und jede fehlgeschlagene Prüfung (Name, erwartet, ist) aus, beendet den Server per `kill` und den Test-Chrome nur über den Filter „scratchpad + Profilpfad“ in der CommandLine. Exit-Code 0 = alles grün, sonst 1. Optionaler Parameter: andere Testseite relativ zum Projektordner (z. B. `bash tests/run.sh scratchpad/synthetic-fail.html` für eine absichtlich fehlerhafte Kopie – solche Kopien nur in `scratchpad/`, nie im Repo). Auf Lukas' Rechner gibt es kein Node.
 - Tests mit **echten Videos** nur lokal: eigener Test-Server im Scratchpad, **nur an 127.0.0.1 gebunden**, liefert das Video direkt vom Originalort (nicht kopieren), `/save` nimmt nur einfache Dateinamen (kein Pfad, kein `..`) und schreibt nur in einen `out`-Ordner. Server nach dem Test beenden. Rohdaten (`raw.json`) bleiben im Scratchpad.
 - Bei echten Downloads **nicht** `--virtual-time-budget` verwenden (Timer laufen schneller als das Netz); die Testseite meldet ihr Ergebnis dann per `fetch` an den Test-Server.
