@@ -8,6 +8,7 @@ import { createCameraMotionTracker } from "./camera.js";
 import {
   removeOutliers, fillGaps, smoothSeries, medianDistance, countValid, median,
 } from "./filter.js";
+import { estimateTempo } from "./metrics.js";
 
 // Zu Zeitpunkt t springen und warten, bis das Bild bereitsteht
 function seekTo(video, t) {
@@ -19,10 +20,72 @@ function seekTo(video, t) {
   });
 }
 
+// --- Bildrate der Videodatei -------------------------------------------------
+
+// Bildrate aus den Zeitstempeln (Videozeit, s) aufeinanderfolgend angezeigter Bilder.
+// Ausgelassene Bilder ergeben doppelte Abstände -> nur Abstände nahe dem kleinsten typischen
+// Abstand (10-%-Quantil, bis 1,5-fach) als grobe Bilddauer nutzen, dann über die Gesamtdauer genau rechnen.
+// Ergebnis: Bilder pro Sekunde (auf die nächste übliche Rate gerundet) oder null.
+export function frameRateFromTimes(mediaTimes, cfg) {
+  const deltas = [];
+  for (let k = 1; k < mediaTimes.length; k++) {
+    const dt = mediaTimes[k] - mediaTimes[k - 1];
+    if (dt > 1e-4) deltas.push(dt);
+  }
+  if (deltas.length < 5) return null;
+  deltas.sort((a, b) => a - b);
+  const base = deltas[Math.floor(deltas.length * 0.1)];
+  const regular = deltas.filter((d) => d <= 1.5 * base);
+  const period = regular.reduce((s, d) => s + d, 0) / regular.length;   // grobe Bilddauer
+  // Genau: Bildintervalle über die ganze Messung zählen (ausgelassene mitgezählt) / Gesamtdauer
+  const intervals = deltas.reduce((s, d) => s + Math.max(1, Math.round(d / period)), 0);
+  const fps = intervals / deltas.reduce((s, d) => s + d, 0);
+  // nächstliegende übliche Rate innerhalb der Toleranz
+  let best = null;
+  for (const r of cfg.commonRates) {
+    const err = Math.abs(fps - r) / r;
+    if (err <= cfg.snapTolerance && (best === null || err < Math.abs(fps - best) / best)) best = r;
+  }
+  return best ?? Math.round(fps * 10) / 10;
+}
+
+// Video kurz stumm abspielen und die Bildrate messen (requestVideoFrameCallback).
+// Danach zurück an die alte Stelle. Ergebnis: { fps | null, frames }
+export async function measureFrameRate(video, cfg) {
+  if (!("requestVideoFrameCallback" in video)) return { fps: null, frames: 0 };
+  const startTime = video.currentTime;
+  const wasMuted = video.muted;
+  video.muted = true;
+  const times = [];
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, cfg.timeoutMs);
+    const onFrame = (now, meta) => {
+      times.push(meta.mediaTime);
+      if (times.length >= cfg.sampleFrames) { clearTimeout(timer); resolve(); }
+      else video.requestVideoFrameCallback(onFrame);
+    };
+    video.requestVideoFrameCallback(onFrame);
+    video.play().catch(() => { clearTimeout(timer); resolve(); });
+  });
+  video.pause();
+  video.muted = wasMuted;
+  video.currentTime = startTime;
+  return { fps: frameRateFromTimes(times, cfg), frames: times.length };
+}
+
+// Abtastrate für die Analyse wählen: manuell > gemessen (max. maxFps) > Standard
+export function chooseSampleFps(nativeFps, override, analysisCfg) {
+  if (override) return { fps: override, source: "manual", nativeFps };
+  if (nativeFps) return { fps: Math.min(nativeFps, analysisCfg.maxFps), source: "detected", nativeFps };
+  return { fps: analysisCfg.defaultFps, source: "default", nativeFps: null };
+}
+
 // Schritt 1: Rohdaten sammeln. Liefert null bei Abbruch.
+// sampling: Ergebnis von chooseSampleFps – so viele Bilder pro Sekunde Videozeit werden ausgewertet
 // hooks: { isCancelled(), onFrame(pose), onProgress(done, total, elapsedMs) }
-export async function analyzeVideo(video, detector, config, hooks = {}) {
-  const { fps, maxSeconds } = config.analysis;
+export async function analyzeVideo(video, detector, config, sampling, hooks = {}) {
+  const { maxSeconds } = config.analysis;
+  const fps = sampling.fps;
   if (!Number.isFinite(video.duration) || video.duration <= 0) {
     throw new Error("Videolänge unbekannt – bitte das Video in einem anderen Format (z. B. MP4) versuchen.");
   }
@@ -50,7 +113,8 @@ export async function analyzeVideo(video, detector, config, hooks = {}) {
 
   return {
     view: "side",
-    fps,
+    fps,                 // Abtastrate (Bilder pro Sekunde Videozeit)
+    sampling,            // { fps, source: "detected" | "manual" | "default", nativeFps }
     times,
     raw,
     duration,
@@ -63,13 +127,12 @@ export async function analyzeVideo(video, detector, config, hooks = {}) {
   };
 }
 
-// Schritt 2: Rohdaten aufbereiten (schnell, läuft z. B. nach Änderung der Fahrtrichtung neu)
-// facingOverride: "left" | "right" | null (= automatisch)
-export function processAnalysis(analysis, config, facingOverride = null) {
+// Schritt 2: Rohdaten aufbereiten (schnell, läuft z. B. nach Änderung einer Auswahl neu)
+// overrides: { facing: "left" | "right" | null, slowFactor: 1 | 2 | 4 | 8 | null }  (null = automatisch)
+export function processAnalysis(analysis, config, overrides = {}) {
   const a = config.analysis;
-  const { raw, fps } = analysis;
-  const n = raw.length;
-  const framesWithPose = countValid(raw);
+  const { raw } = analysis;
+  const videoFps = analysis.fps;   // Frames pro Sekunde VIDEOzeit
   const thighAll = estimateThigh(raw, a.minConfidence) ?? analysis.width * 0.2;
 
   // --- 1. Fahrtrichtung -> kameranahe Seite ---
@@ -77,12 +140,84 @@ export function processAnalysis(analysis, config, facingOverride = null) {
   const sideConf = meanSideConfidence(raw);
   // Fallback, wenn nichts erkannt und nichts gewählt: besser erkannte Seite
   const fallback = sideConf.left >= sideConf.right ? "left" : "right";
-  const facing = facingOverride ?? facingAuto ?? fallback;
-  const facingSource = facingOverride ? "manual" : facingAuto ? "auto" : "fallback";
+  const facing = overrides.facing ?? facingAuto ?? fallback;
+  const facingSource = overrides.facing ? "manual" : facingAuto ? "auto" : "fallback";
   const nearSide = facing;                                  // links fahren = linke Seite zur Kamera
   const farSide = nearSide === "left" ? "right" : "left";
 
-  // --- 2. Confidence-Filter (nur kameranah) ---
+  // --- 2. Zeitbasis: erst in Videozeit aufbereiten und die Trittfrequenz ohne Grenzen schätzen.
+  // Ist sie unplausibel niedrig, ist das Video vermutlich eine Zeitlupe. Danach mit der
+  // echten Zeitbasis neu aufbereiten – auch die Filter rechnen in Sekunden (Glättung 6 Hz usw.).
+  const base = preparePoints(analysis, config, nearSide, facing, videoFps);
+  const tempo = estimateTempo(base.points.ankle, facing, videoFps, config.slowMotion);
+  const suggestion = suggestSlowFactor(tempo.apparentRpm, config.slowMotion, config.cycles);
+  const factor = overrides.slowFactor ?? suggestion.factor;
+  const fps = videoFps * factor;   // Frames pro Sekunde ECHTzeit
+  const prep = factor === 1 ? base : preparePoints(analysis, config, nearSide, facing, fps);
+
+  const timeScale = {
+    factor,                                   // wird mit dem Fitting gespeichert
+    source: overrides.slowFactor != null ? "manual" : "auto",
+    suggested: suggestion.factor,
+    uncertain: suggestion.uncertain,
+    // Mehrere Faktoren möglich und nichts gewählt -> Ergebnisse erst nach der Auswahl anzeigen
+    pending: overrides.slowFactor == null && suggestion.ambiguous,
+    candidates: suggestion.candidates,        // [{ factor, rpm }] mit rpm = echte Trittfrequenz
+    fileFps: analysis.sampling?.nativeFps ?? videoFps, // Bildrate der Videodatei (Aufnahme-fps = fileFps × Faktor)
+    apparentRpm: tempo.apparentRpm,           // Trittfrequenz in Videozeit
+    realRpm: tempo.apparentRpm != null ? tempo.apparentRpm * factor : null,
+  };
+
+  const quality = {
+    ...prep.quality,
+    framesWithPose: countValid(raw),
+    poseRate: raw.length ? countValid(raw) / raw.length : 0,
+    sideConfidence: { near: sideConf[nearSide], far: sideConf[farSide] },
+  };
+
+  return {
+    fps,               // echte Frames pro Sekunde (für Filter, Zyklen, Trittfrequenz)
+    videoFps,          // Frames pro Sekunde Videozeit (für Anzeige/Overlay)
+    timeScale,
+    facing,            // Fahrtrichtung im Bild: "left" | "right"
+    facingAuto,        // automatisch erkannt (null = nicht eindeutig)
+    facingSource,      // "auto" | "manual" | "fallback"
+    bodySide: nearSide, // kameranahe = ausgewertete Körperseite, wird gespeichert
+    points: prep.points, // {hip: [{x, y, interpolated} | null, …], …} – nur kameranah
+    quality,
+    warnings: buildWarnings(analysis, quality, facingSource, timeScale, a),
+  };
+}
+
+// Zeitlupenfaktor vorschlagen: nur wenn die Trittfrequenz (Videozeit) unplausibel niedrig ist.
+// candidates: alle Faktoren, deren echte Trittfrequenz in den Zyklus-Grenzen liegt (40–140 U/min).
+// Mehr als ein Kandidat -> ambiguous: NICHT automatisch wählen, die Person muss entscheiden.
+// Sonst: der Faktor, der eine plausible Trittfrequenz ergibt (am nächsten an targetRpm).
+export function suggestSlowFactor(apparentRpm, cfg, cyclesCfg) {
+  if (apparentRpm == null || apparentRpm >= cfg.triggerBelowRpm) {
+    return { factor: 1, uncertain: false, ambiguous: false, candidates: [] };
+  }
+  const [lo, hi] = cfg.plausibleRpm;
+  const options = cfg.factors.filter((f) => f > 1).map((f) => ({ factor: f, rpm: apparentRpm * f }));
+  const candidates = options.filter((o) => o.rpm >= cyclesCfg.minRpm && o.rpm <= cyclesCfg.maxRpm);
+  const inRange = options.filter((o) => o.rpm >= lo && o.rpm <= hi);
+  const pool = inRange.length ? inRange : candidates.length ? candidates : options;
+  const best = pool.reduce((b, o) => (Math.abs(o.rpm - cfg.targetRpm) < Math.abs(b.rpm - cfg.targetRpm) ? o : b));
+  return {
+    factor: best.factor,
+    uncertain: inRange.length !== 1,          // kein oder mehr als ein Faktor im engen Bereich
+    ambiguous: candidates.length > 1,         // mehrere Faktoren möglich -> nachfragen
+    candidates,
+  };
+}
+
+// Kameranahe Punkte filtern und glätten. fps bestimmt alle Zeitangaben der Filter.
+function preparePoints(analysis, config, nearSide, facing, fps) {
+  const a = config.analysis;
+  const { raw } = analysis;
+  const n = raw.length;
+
+  // --- Confidence-Filter (nur kameranah) ---
   const series = {};
   for (const name of KEYPOINT_NAMES) {
     series[name] = raw.map((pose) => {
@@ -91,12 +226,12 @@ export function processAnalysis(analysis, config, facingOverride = null) {
     });
   }
 
-  // --- 3. Fuß-Plausibilität: Fußspitze vor Ferse, Fußlänge nahe am Median ---
+  // --- Fuß-Plausibilität: Fußspitze vor Ferse, Fußlänge nahe am Median ---
   const foot = checkFoot(series.heel, series.toe, facing, a.foot.maxLengthDeviationRel);
   series.heel = foot.heel;
   series.toe = foot.toe;
 
-  // --- 4. Ausreißer, Lücken, Glättung ---
+  // --- Ausreißer, Lücken, Glättung ---
   const thighNear = medianDistance(series.hip, series.knee);
   const halfWindow = Math.max(1, Math.round(a.outlierWindowSeconds * fps));
   const maxGap = Math.max(0, Math.round(a.maxGapSeconds * fps));
@@ -129,26 +264,15 @@ export function processAnalysis(analysis, config, facingOverride = null) {
     if (a.corePoints.every((name) => points[name][i])) validFrames++;
   }
 
-  const quality = {
-    frames: n,
-    framesWithPose,
-    poseRate: n ? framesWithPose / n : 0,
-    validFrames,
-    validRate: n ? validFrames / n : 0,
-    sideConfidence: { near: sideConf[nearSide], far: sideConf[farSide] },
-    foot: { checked: foot.checked, invalid: foot.invalid, behind: foot.behind, length: foot.length },
-    points: pointStats,
-  };
-
   return {
-    fps,
-    facing,            // Fahrtrichtung im Bild: "left" | "right"
-    facingAuto,        // automatisch erkannt (null = nicht eindeutig)
-    facingSource,      // "auto" | "manual" | "fallback"
-    bodySide: nearSide, // kameranahe = ausgewertete Körperseite, wird gespeichert
-    points,            // {hip: [{x, y, interpolated} | null, …], …} – nur kameranah
-    quality,
-    warnings: buildWarnings(analysis, quality, facingSource, a),
+    points,
+    quality: {
+      frames: n,
+      validFrames,
+      validRate: n ? validFrames / n : 0,
+      foot: { checked: foot.checked, invalid: foot.invalid, behind: foot.behind, length: foot.length },
+      points: pointStats,
+    },
   };
 }
 
@@ -227,9 +351,18 @@ function checkFoot(heel, toe, facing, maxDevRel) {
   return { heel: outHeel, toe: outToe, checked: lengths.length, invalid: behind + length, behind, length };
 }
 
-function buildWarnings(analysis, quality, facingSource, a) {
+function buildWarnings(analysis, quality, facingSource, timeScale, a) {
   const pct = (x) => `${Math.round(x * 100)} %`;
   const w = [];
+  // Zeitlupe automatisch erkannt -> nachfragen (Korrektur über die Auswahl „Zeitlupe“).
+  // Bei mehreren möglichen Faktoren (pending) fragt die App gesondert mit Auswahlknöpfen.
+  if (timeScale.source === "auto" && timeScale.factor > 1 && !timeScale.pending) {
+    w.push({
+      level: timeScale.uncertain ? "warn" : "info",
+      text: `Zeitlupe erkannt (ca. ${timeScale.factor}×), Trittfrequenz dann ca. ${Math.round(timeScale.realRpm)} U/min. Stimmt das? ` +
+        (timeScale.uncertain ? "Der Faktor ist unsicher – bitte " : "Falls nicht, ") + "unten bei „Zeitlupe“ korrigieren.",
+    });
+  }
   if (quality.validRate < a.warnValidRate) {
     w.push({ level: "warn", text: `Nur ${pct(quality.validRate)} der Frames sind brauchbar (Hüfte, Knie, Knöchel sicher erkannt). Licht, eng anliegende Kleidung und Bildausschnitt prüfen.` });
   }

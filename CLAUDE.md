@@ -45,11 +45,15 @@ js/pose.js           Modell-Schnittstelle + Backends (MediaPipe, später RTMPose
 js/analysis.js       Frame-für-Frame-Analyse, Fahrtrichtung/kameranah, Fuß-Plausibilität, Qualität
 js/filter.js         Signalverarbeitung (Ausreißer, Lücken, Butterworth-Glättung)
 js/camera.js         Erkennung von Kamerabewegung
-js/metrics.js        Winkel, Tret-Zyklen, Metriken
+js/metrics.js        Winkel, Umdrehungen/Tempo, Tret-Zyklen, Metriken
+js/charts.js         Diagramme (Canvas), z. B. Diagnose Knöchel-Bahn
 js/recommend.js      Bewertung + Empfehlungen mit Evidenz-Label
 js/storage.js        Speichern, Historie, Export/Import
 js/config.js         ALLE Zielbereiche, Quellen, Labels, Schwellen (zentral)
+tests/synthetic.html Synthetischer Test der Pipeline (Live Server öffnen, grün/rot pro Prüfung)
+.gitignore           Videos (*.mp4, *.mov, *.webm …) und Arbeitsordner (scratchpad/) nie ins Repo
 ```
+**Das Repo ist öffentlich:** Videos nie in den Projektordner kopieren oder committen.
 
 ## Aufnahme
 - Anleitung in der App, mit Checkliste vor dem Upload:
@@ -58,6 +62,8 @@ js/config.js         ALLE Zielbereiche, Quellen, Labels, Schwellen (zentral)
   - Eng anliegende Kleidung, gutes Licht, ganze Person + Rad im Bild
   - Optional: farbige Klebepunkte auf Trochanter, seitlichem Kniegelenk, Außenknöchel, Schulter, Ellbogen, Handgelenk
   - 30–60 s gleichmäßig treten, Hände an den Hoods
+  - **Videomodus: normales Video mit 60 fps als Standard-Empfehlung.** Zeitlupe nur als Option, mit Hinweis: Die App schätzt den Faktor und fragt nach; iPhone-Zeitlupen laufen am Anfang/Ende in Normaltempo, diese Teile werden nicht ausgewertet.
+  - (In der App als aufklappbare „Tipps zur Aufnahme“ in der Upload-Karte, vollständige Anleitung in Meilenstein 7.)
 - App fragt ab: **Intensität beim Filmen** (locker / zügig), Kurbellänge, Ziel (Komfort/Langstrecke oder Sportlich).
 - App erkennt Kamerabewegung (Drift fester Punkte) und warnt.
 - **Seitenansicht: Fahrtrichtung im Bild wird automatisch bestimmt** (Median der x-Position von Nase und Handgelenken relativ zur Hüftmitte). Fahrtrichtung links im Bild = linke Körperseite zur Kamera. Erkannte Richtung und abgeleitete Körperseite werden angezeigt und sind **manuell änderbar**. Die Körperseite (`bodySide`) und ob sie automatisch/manuell bestimmt wurde, werden mit dem Fitting gespeichert. Gegenprobe: Wird die kameraferne Seite deutlich sicherer erkannt, Warnung.
@@ -67,7 +73,17 @@ js/config.js         ALLE Zielbereiche, Quellen, Labels, Schwellen (zentral)
 - Intern wird mit „kameranah“/„kamerafern“ gearbeitet. Ausgewertet wird **ausschließlich die kameranahe Seite**; die kameraferne ist verdeckt und vom Modell nur geschätzt.
 - Frames mit niedriger confidence verwerfen; Ausreißer (Hampel), kurze Lücken linear füllen; Glättung (Butterworth 6 Hz, filtfilt).
 - **Fuß-Plausibilität:** Fußspitze muss in Fahrtrichtung vor der Ferse liegen; Fußlänge (Ferse–Fußspitze) max. 30 % vom Median abweichend (Schwelle in config.js). Sonst nur Ferse + Fußspitze dieses Frames ungültig → interpolieren. Anzahl in der Qualitätstabelle zeigen.
-- **Tret-Zyklen über den Knöchel:** Phase = Winkel des Knöchels um den Mittelpunkt seiner Bahn; Zyklus von 9 Uhr bis 9 Uhr, darin UT/OT/3 Uhr. Zyklen außerhalb 40–140 U/min verwerfen.
+- **Tret-Zyklen über den Knöchel:** Phase = Winkel des Knöchels um den Mittelpunkt seiner Bahn; Umdrehung von 9 Uhr bis 9 Uhr, darin UT/OT/3 Uhr. Zyklen außerhalb 40–140 U/min (**Echtzeit**) verwerfen.
+- **Zeitbasis / Zeitlupe:** Die Videodatei sagt nicht, ob sie eine Zeitlupe ist (exportierte Handy-Zeitlupen sind konstante 30-fps-Dateien). Ablauf in `processAnalysis`:
+  1. In Videozeit aufbereiten, Umdrehungen **ohne Grenzen** finden, Trittfrequenz aus den gleichmäßigen Umdrehungen schätzen.
+  2. Unter 40 U/min → Zeitlupe. Kandidaten = alle Faktoren (2×/4×/8×), deren echte Trittfrequenz in den Zyklus-Grenzen 40–140 U/min liegt (`cycles.minRpm/maxRpm`).
+     - **Mehr als ein Kandidat → nicht automatisch wählen** (`timeScale.pending`): deutliche Rückfrage oben in der Ergebnis-Karte, z. B. „Zeitlupe erkannt: 4× (ca. 54 U/min) oder 8× (ca. 108 U/min)? Prüfe in den Kamera-Einstellungen: 120 fps = 4×, 240 fps = 8×.“ (Aufnahme-fps = Bildrate der Datei × Faktor), ein Knopf pro Kandidat. **Bis zur Auswahl keine Ergebnisse** (Qualitätsübersicht, Kniebeugung, Diagnose, Modellvergleich ausgeblendet; nur Hinweise zur Aufnahme). Später (M7): ein Fitting mit `pending` darf nicht gespeichert werden.
+     - Genau ein Kandidat → automatisch wählen (bevorzugt 60–110 U/min, am nächsten an 85) mit Hinweis „Zeitlupe erkannt (ca. X×), Trittfrequenz dann ca. Y U/min. Stimmt das?“.
+     - Auswahl „Zeitlupe“ (automatisch/Echtzeit/2×/4×/8×) bleibt immer zum Korrigieren.
+  3. Echte Bildrate = Abtastrate × Faktor; **alle** Filter (Hampel-Fenster, Lückenfüllung, Butterworth) und die Zyklen laufen danach in Echtzeit.
+- **Abtastrate = Bildrate der Videodatei, max. 60** (`analysis.maxFps` in config.js; kein Schalter für normale Nutzer). Gemessen beim Laden des Videos: kurz stumm abspielen, `mediaTime` aus `requestVideoFrameCallback` sammeln (`measureFrameRate`), grobe Bilddauer aus den kleinsten Abständen, dann über die Gesamtdauer genau (ausgelassene Bilder mitgezählt), auf übliche Raten runden (`frameRateFromTimes`). Nicht messbar → `analysis.defaultFps` (30). Bei Zeitlupe gilt die Rate der Datei (meist 30). Überschreibung 30/60 nur in der aufgeklappten Diagnose (gilt ab der nächsten Analyse). Verwendete Abtastrate + Quelle (erkannt/manuell/Standard) steht in der Qualitätsübersicht und in der Modellvergleich-Tabelle.
+- **Tempowechsel:** Tempo jeder Umdrehung relativ zur vorherrschenden Dauer (frame-gewichteter Median). Mehr als 1,6× schneller → „faster“ (Normaltempo-Teil), mehr als 1,6× langsamer → „slower“ (Treten unterbrochen), lückenlose Nachbarn einer schnelleren Umdrehung → „transition“ (Übergang, nur teilweise gestreckt). Ausgewertet werden nur gleichmäßige Umdrehungen; Hinweis mit Videozeit-Bereich.
+- **Diagnose** (aufklappbar unter der Qualitätstabelle): Knöchel-Höhe über die Videozeit, Umdrehungsgrenzen, UT ●/OT ○, ✓ ausgewertet (grün) / ✗ verworfen (orange) + Tabelle aller Umdrehungen mit Grund; Fadenkreuz-Tooltip per Maus und Pfeiltasten.
 - **Modell in der UI umschaltbar** (full/heavy); pro Analyse Laufzeit, ms/Frame, brauchbare Frames, Zyklen und Kniebeugung UT (Median + IQR) in einer Vergleichstabelle.
 - Werte immer als **Median über alle erkannten Tret-Zyklen**, dazu Streuung (IQR) anzeigen.
 - Tret-Zyklen: unterer Totpunkt (UT) = Fuß am tiefsten, oberer Totpunkt (OT) = am höchsten, 3 Uhr = Fuß am weitesten vorne.
@@ -106,6 +122,7 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 - Pro Fitting: Datum, Profil (z. B. „Lukas“, „Papa“), Rad, Ziel, Intensität, Kurbellänge, Modell + Version, alle Metriken (Median + IQR), manuell korriert ja/nein, Empfehlungen, umgesetzte Änderungen (Freitext). **Keine Videos speichern.**
 - Seitenvideos je Körperseite: `sideViews: { left: {...} | null, right: {...} | null }` – Schlüssel = `bodySide` (kameranahe Körperseite, aus Fahrtrichtung), je Eintrag Metriken, Qualität, Warnungen, manuell korrigiert ja/nein. Mindestens ein Eintrag; Beinvergleich nur, wenn beide vorhanden.
 - Verlauf vergleicht **gleiche Körperseite** mit gleicher Körperseite.
+- Je Seitenvideo zusätzlich die Zeitbasis: `timeScale: { factor, source: "auto" | "manual" }` (Zeitlupenfaktor, 1 = Echtzeit) und die Abtastrate: `sampling: { fps, source: "detected" | "manual" | "default", nativeFps }`.
 - Ansicht „Verlauf“: aktuelles vs. letztes Fitting, Differenzen farbig; Hinweis, dass Vergleiche nur bei gleichem Aufnahme-Setup aussagekräftig sind.
 - Export/Import JSON.
 
@@ -136,11 +153,25 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 - Farbregel der UI: neutral/blau für Status, **Gelb für Warnungen, Rot nur für Fehler**.
 - Geladene Modelle bleiben pro Sitzung im Cache (`detectors` in app.js).
 
-**Analyse-Laufzeit:** Frame-für-Frame per Springen im Video (`currentTime` + `seeked`), deterministisch, aber langsam (Handyvideos: Keyframe-Abstand). Falls zu langsam: `analysis.fps` senken oder später ein Abspiel-Modus (schneller, kann Frames auslassen).
+**Analyse-Laufzeit:** Frame-für-Frame per Springen im Video (`currentTime` + `seeked`), deterministisch, aber langsam (Handyvideos: Keyframe-Abstand). Ein 60-fps-Video braucht doppelt so lange wie 30 fps. Falls zu langsam: in der Diagnose 30 wählen oder später ein Abspiel-Modus (schneller, kann Frames auslassen).
 
 **Zwei Seitenvideos (geplant, Meilenstein 6):** Analyse ist bereits pro Video aufgebaut, jedes Ergebnis trägt `bodySide`. Datenmodell `sideViews: { left, right }` siehe „Speichern & Vergleich“, Beinvergleich siehe Metrik 6.
 
-**Testen ohne Node.js:** Auf Lukas' Rechner gibt es kein Node. Logik-Tests laufen über `python -m http.server` + Headless-Chrome (`--dump-dom` für reine Logik mit künstlichen Daten). Bei echten Downloads **nicht** `--virtual-time-budget` verwenden (Timer laufen dann schneller als das Netz); stattdessen schickt die Testseite ihr Protokoll per `fetch("/DONE?…")` an den Test-Server. Testdateien nur im Scratchpad, nicht im Projekt.
+**Zeitlupe – gelernt am echten Testvideo** (iPhone-Zeitlupe, exportiert als 30 fps, 47 s, 1418 Frames):
+- Symptom: 100 % Punkte erkannt, aber 0 Zyklen – alle 7 Umdrehungen hatten 7–14 U/min Videozeit und fielen an `minRpm = 40`.
+- **Richtig ist 4×** (Lukas' iPhone nimmt Zeitlupe mit 120 fps auf → ≈ 54 U/min, lockeres Treten). Die erste Version schlug automatisch **8×** vor (≈ 108 U/min), weil 54 U/min unter dem plausiblen Bereich 60–110 liegt – **der Vorschlag war falsch**. Bei iPhones: 240 fps-Zeitlupe = 8×, 120 fps = 4×.
+- Konsequenz: Bei mehreren möglichen Faktoren fragt die App jetzt und zeigt bis zur Auswahl nichts an (siehe „Zeitbasis / Zeitlupe“). Am Testvideo geprüft: Rückfrage „4× (ca. 54 U/min) oder 8× (ca. 108 U/min)?“ erscheint, Ergebnisse ausgeblendet; nach Klick auf 4×: 5 Zyklen, Kniebeugung UT 40,1° (IQR 0,7°), eine Umdrehung mit Pause verworfen. (Mit 8× waren es 6 Zyklen, 40,7°, IQR 1,5° – der Kniewinkel hängt kaum vom Faktor ab, die Trittfrequenz schon.)
+- Folge der Regel: Fast jede Zeitlupe mit üblicher Trittfrequenz (70–100 U/min) ist mehrdeutig, weil der halbe Faktor oft auch noch ≥ 40 U/min ergibt. Automatisch gewählt wird nur, wenn genau ein Faktor in 40–140 passt (z. B. 56 U/min in 8×).
+- Nach der Korrektur auf 8× werden Normaltempo-Abschnitte stark geglättet (Filter nehmen 240 echte Bilder/s an) und teils nicht mehr als einzelne schnelle Umdrehungen erkannt → deshalb die Regel „Übergang“ für Nachbarn schneller Umdrehungen.
+- Bildraten-Messung am echten Video (Headless-Chrome): 30 fps erkannt, Video danach wieder pausiert an der alten Stelle.
+
+**Tests:**
+- **Tests liegen in `/tests`** und gehören ins Repo. `tests/synthetic.html` erzeugt künstliche Bewegungen (Echtzeit, 8×, 4×, Zeitlupe mit Normaltempo-Rändern, falscher manueller Faktor, mehrdeutiger Faktor → Rückfrage, eindeutige Zeitlupe → automatisch, Faktorvorschlag wie beim echten Testvideo, Echtzeit mit 60 fps, Bildraten-Erkennung aus Zeitstempeln und Wahl der Abtastrate) und prüft sie mit den echten Modulen; Ergebnis grün/rot pro Prüfung, im Titel „PASS n/n“ bzw. „FAIL“. Nach Änderungen an analysis/metrics/filter immer laufen lassen.
+- Auf Lukas' Rechner gibt es kein Node. Automatisch: Projekt per `python -m http.server <port> --bind 127.0.0.1 --directory <projekt>` ausliefern, Headless-Chrome mit `--dump-dom --virtual-time-budget=20000` auf `tests/synthetic.html`, Titel auswerten.
+- Tests mit **echten Videos** nur lokal: eigener Test-Server im Scratchpad, **nur an 127.0.0.1 gebunden**, liefert das Video direkt vom Originalort (nicht kopieren), `/save` nimmt nur einfache Dateinamen (kein Pfad, kein `..`) und schreibt nur in einen `out`-Ordner. Server nach dem Test beenden. Rohdaten (`raw.json`) bleiben im Scratchpad.
+- Bei echten Downloads **nicht** `--virtual-time-budget` verwenden (Timer laufen schneller als das Netz); die Testseite meldet ihr Ergebnis dann per `fetch` an den Test-Server.
+- Test-Chrome immer mit eigenem Profil (`--user-data-dir` im Scratchpad) starten und danach **nur diese Instanz** beenden (Prozess über das Profil in der Kommandozeile finden) – nie pauschal alle `chrome.exe`, das schließt Lukas' eigenen Browser.
+- Auf einer Testseite mit `<video src>` im HTML kann `loadeddata` schon vor dem Modul-Skript feuern → vorher `readyState` prüfen.
 
 ## Arbeitsweise mit Lukas
 - Lukas lernt dabei programmieren (kennt Java, etwas Python, wenig JavaScript). **Nach jeder Änderung kurz auf Deutsch erklären, was der Code macht.**

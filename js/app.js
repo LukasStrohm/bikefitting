@@ -1,8 +1,9 @@
 // UI und Ablauf: Video laden, Live-Vorschau, Frame-für-Frame-Analyse, Qualität, Modellvergleich
 import { CONFIG, SKELETON_SIDE, POINT_LABELS } from "./config.js";
 import { createPoseDetector, SIDES, KEYPOINT_NAMES } from "./pose.js";
-import { analyzeVideo, processAnalysis } from "./analysis.js";
+import { analyzeVideo, processAnalysis, measureFrameRate, chooseSampleFps } from "./analysis.js";
 import { computeSideMetrics } from "./metrics.js";
+import { createAnkleChart } from "./charts.js";
 
 const $ = (id) => document.getElementById(id);
 const fileInput = $("side-video-input");
@@ -24,6 +25,12 @@ const progressBar = $("progress");
 const progressText = $("progress-text");
 const resultsEl = $("results");
 const facingSelect = $("facing-select");
+const slowSelect = $("slow-select");
+const fpsSelect = $("fps-select");
+let videoFrameRate = null;      // gemessene Bildrate der Videodatei (null = unbekannt)
+let frameRatePromise = null;    // läuft nach dem Laden des Videos
+const diagnoseEl = $("diagnose");
+let redrawChart = null;   // zeichnet das Diagnose-Diagramm neu (nach Größenänderung)
 
 const detectors = {};     // Cache: je Modellvariante ein Detektor (als Promise)
 const modelStatus = {};   // letzter Ladezustand je Variante (für die Anzeige beim Umschalten)
@@ -179,7 +186,24 @@ fileInput.addEventListener("change", async () => {
   mode = "live";
   runs = [];
   analysis = processed = metrics = null;
+  // Bildrate messen, sobald das erste Bild da ist (Video spielt dazu kurz stumm)
+  videoFrameRate = null;
+  frameRatePromise = new Promise((resolve, reject) => {
+    video.addEventListener("loadeddata", resolve, { once: true });
+    video.addEventListener("error", () => reject(new Error("Video nicht lesbar")), { once: true });
+  })
+    .then(() => measureFrameRate(video, CONFIG.frameRate))
+    .then((r) => {
+      videoFrameRate = r.fps;
+      fpsSelect.options[0].textContent = r.fps
+        ? `automatisch (Video: ${num(r.fps, r.fps % 1 ? 2 : 0)} fps → ${Math.min(r.fps, CONFIG.analysis.maxFps)})`
+        : `automatisch (nicht erkannt → ${CONFIG.analysis.defaultFps})`;
+    })
+    .catch((err) => { console.warn("Bildrate nicht messbar:", err); });
+  fpsSelect.value = "auto";
+  $("fps-info").textContent = "";
   facingSelect.value = "auto";
+  slowSelect.value = "auto";
   readyLabel = "Analyse starten";
   lastVideoTime = -1;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -203,6 +227,11 @@ video.addEventListener("loadedmetadata", () => {
 analyzeBtn.addEventListener("click", runAnalysis);
 cancelBtn.addEventListener("click", () => { cancelRequested = true; });
 facingSelect.addEventListener("change", () => { if (analysis) updateProcessing(); });
+slowSelect.addEventListener("change", () => { if (analysis) updateProcessing(); });
+
+// Diagnose-Diagramm erst zeichnen, wenn aufgeklappt (vorher hat das Canvas keine Breite)
+diagnoseEl.addEventListener("toggle", () => { if (diagnoseEl.open) renderDiagnose(); });
+window.addEventListener("resize", () => { if (diagnoseEl.open && redrawChart) redrawChart(); });
 
 async function runAnalysis() {
   mode = "analyzing";
@@ -218,7 +247,9 @@ async function runAnalysis() {
   setStatus(`Analyse mit ${detector.info.model} läuft – Bild für Bild …`);
 
   try {
-    const result = await analyzeVideo(video, detector, CONFIG, {
+    await frameRatePromise;   // Messung der Bildrate abwarten (dauert < 1 s)
+    const sampling = chooseSampleFps(videoFrameRate, fpsOverride(), CONFIG.analysis);
+    const result = await analyzeVideo(video, detector, CONFIG, sampling, {
       isCancelled: () => cancelRequested,
       onFrame: (pose) => drawRawPose(pose),
       onProgress: showProgress,
@@ -260,19 +291,69 @@ function showProgress(done, total, elapsedMs) {
 }
 
 // Manuelle Fahrtrichtung ("left" | "right") oder null = automatisch
-function facingOverride() {
-  return facingSelect.value === "auto" ? null : facingSelect.value;
+// Überschreibung der Abtastrate aus der Diagnose (null = automatisch)
+function fpsOverride() {
+  return fpsSelect.value === "auto" ? null : Number(fpsSelect.value);
+}
+
+// Abtastrate gilt erst für die nächste Analyse (die Rohdaten sind schon abgetastet)
+fpsSelect.addEventListener("change", () => {
+  const next = chooseSampleFps(videoFrameRate, fpsOverride(), CONFIG.analysis);
+  $("fps-info").textContent = analysis && next.fps !== analysis.fps
+    ? `Gilt ab der nächsten Analyse (${next.fps} Bilder/s) – bitte „${readyLabel}“ klicken.`
+    : "";
+});
+
+const SAMPLING_LABEL = {
+  detected: (s) => `Bildrate des Videos erkannt: ${num(s.nativeFps, s.nativeFps % 1 ? 2 : 0)} fps` +
+    (s.nativeFps > s.fps ? `, begrenzt auf ${s.fps}` : ""),
+  manual: (s) => "manuell in der Diagnose gewählt" + (s.nativeFps ? `; Video: ${num(s.nativeFps, s.nativeFps % 1 ? 2 : 0)} fps` : ""),
+  default: () => "Bildrate nicht erkennbar – Standardwert",
+};
+
+// Manuelle Auswahlen: Fahrtrichtung und Zeitlupenfaktor (null = automatisch)
+function overrides() {
+  return {
+    facing: facingSelect.value === "auto" ? null : facingSelect.value,
+    slowFactor: slowSelect.value === "auto" ? null : Number(slowSelect.value),
+  };
 }
 
 // Rohdaten (neu) aufbereiten, z. B. nach Änderung der Fahrtrichtung
 function updateProcessing() {
-  processed = processAnalysis(analysis, CONFIG, facingOverride());
+  processed = processAnalysis(analysis, CONFIG, overrides());
   metrics = computeSideMetrics(processed, CONFIG);
   renderResults();
   drawAnalyzedAt(video.currentTime);
 }
 
 // --- Ergebnisanzeige -------------------------------------------------------
+
+// Rückfrage „Welcher Zeitlupenfaktor?“ mit einem Knopf pro möglichem Faktor
+function renderSlowChoice(ts) {
+  const box = $("slow-choice");
+  box.hidden = !ts.pending;
+  if (!ts.pending) return;
+  const fileFps = Math.round(ts.fileFps);
+  const options = ts.candidates.map((c) => `${c.factor}× (ca. ${num(c.rpm, 0)} U/min)`);
+  const list = options.length > 1 ? `${options.slice(0, -1).join(", ")} oder ${options.at(-1)}` : options[0];
+  const camera = ts.candidates.map((c) => `${fileFps * c.factor} fps = ${c.factor}×`).join(", ");
+  $("slow-choice-text").textContent =
+    `Zeitlupe erkannt: ${list}? Prüfe in den Kamera-Einstellungen: ${camera}. ` +
+    "Bis zur Auswahl werden keine Ergebnisse angezeigt. Keines davon? Unten bei „Zeitlupe“ wählen.";
+  const buttons = $("slow-choice-buttons");
+  buttons.replaceChildren(...ts.candidates.map((c) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = `${c.factor}× – Aufnahme mit ${fileFps * c.factor} fps`;
+    b.addEventListener("click", () => {
+      slowSelect.value = String(c.factor);
+      updateProcessing();
+    });
+    return b;
+  }));
+}
+
 function renderResults() {
   const p = processed;
   const q = p.quality;
@@ -280,7 +361,13 @@ function renderResults() {
   const knee = metrics.kneeFlexionUT;
   resultsEl.hidden = false;
 
-  const warnings = [...p.warnings, ...metrics.warnings];
+  // Zeitlupenfaktor mehrdeutig und noch nicht gewählt -> deutlich nachfragen, keine Ergebnisse zeigen
+  const ts = p.timeScale;
+  renderSlowChoice(ts);
+  for (const el of [$("quality"), diagnoseEl, $("comparison")]) el.hidden = ts.pending;
+
+  // Während der Rückfrage nur die Hinweise zur Aufnahme (nicht die vom Faktor abhängigen)
+  const warnings = ts.pending ? p.warnings : [...p.warnings, ...metrics.warnings];
   $("warnings").innerHTML = warnings.length
     ? warnings.map((w) => `<p class="msg ${w.level}">${w.text}</p>`).join("")
     : `<p class="msg ok">Keine Auffälligkeiten bei der Aufnahmequalität.</p>`;
@@ -292,6 +379,18 @@ function renderResults() {
     `→ Kameranah und ausgewertet: <strong>${BODY_SIDE_LABEL[p.bodySide]} Körperseite</strong> ` +
     `(${SOURCE_LABEL[p.facingSource]}). Die kameraferne Seite ist verdeckt und wird nicht ausgewertet.`;
 
+  // Zeitlupe: Option "automatisch" zeigt den Vorschlag (oder dass gewählt werden muss)
+  slowSelect.options[0].text = ts.pending
+    ? "bitte wählen …"
+    : `automatisch (${ts.suggested === 1 ? "Echtzeit" : `Vorschlag: ${ts.suggested}×`})`;
+  $("slow-info").textContent = ts.apparentRpm == null
+    ? "Trittfrequenz nicht schätzbar (zu wenige gleichmäßige Umdrehungen)."
+    : ts.pending
+      ? `Trittfrequenz in Videozeit ca. ${num(ts.apparentRpm, 0)} U/min – Zeitlupenfaktor noch nicht gewählt.`
+      : `Trittfrequenz in Videozeit ca. ${num(ts.apparentRpm, 0)} U/min → mit ${ts.factor === 1 ? "Echtzeit" : `${ts.factor}×`} ` +
+        `ca. ${num(ts.realRpm, 0)} U/min (${ts.source === "manual" ? "manuell gewählt" : "automatisch"}).`;
+  if (ts.pending) return;   // Ergebnisse erst nach der Auswahl
+
   const rows = KEYPOINT_NAMES.map((name) => {
     const s = q.points[name];
     return `<tr><td>${POINT_LABELS[name]}</td><td>${pct(s.confidentRate)}</td>` +
@@ -300,9 +399,11 @@ function renderResults() {
   }).join("");
 
   const t = analysis.timing;
+  const realTime = ts.factor > 1 ? `; bei ${ts.factor}× Zeitlupe echt ca. ${num(analysis.duration / ts.factor, 1)} s` : "";
   $("quality").innerHTML = `
     <ul>
-      <li>Analysierte Frames: ${q.frames} (${analysis.fps} pro Sekunde, ${num(analysis.duration, 1)} s)</li>
+      <li>Abtastrate: <strong>${num(analysis.fps, analysis.fps % 1 ? 2 : 0)} Bilder pro Sekunde Videozeit</strong> (${SAMPLING_LABEL[analysis.sampling.source](analysis.sampling)})</li>
+      <li>Analysierte Frames: ${q.frames} (${num(analysis.duration, 1)} s Videozeit${realTime})</li>
       <li>Person erkannt: ${pct(q.poseRate)} der Frames</li>
       <li>Brauchbar (Hüfte, Knie, Knöchel sicher): <strong>${pct(q.validRate)}</strong></li>
       <li>Mittlere Confidence: kameranah ${num(q.sideConfidence.near)}, kamerafern ${num(q.sideConfidence.far)}</li>
@@ -321,16 +422,39 @@ function renderResults() {
     </table>`;
 
   renderComparison();
+  if (diagnoseEl.open) renderDiagnose();
+}
+
+// Diagnose: Knöchel-Höhe über die Zeit + Tabelle aller Umdrehungen mit Grund
+function renderDiagnose() {
+  if (!processed) return;
+  const revs = metrics.revolutions;
+  const vt = (f) => num(f / processed.videoFps, 1);
+  redrawChart = createAnkleChart($("ankle-chart"), $("chart-tooltip"), {
+    ankle: processed.points.ankle,
+    videoFps: processed.videoFps,
+    revolutions: revs,
+  });
+  const rows = revs.map((r, k) =>
+    `<tr class="${r.accepted ? "" : "rejected"}"><td>${k + 1}</td><td>${vt(r.start)}–${vt(r.end)} s</td>` +
+    `<td>${num(r.duration, 2)} s</td><td>${num(r.rpm, 0)}</td>` +
+    `<td>${r.accepted ? "✓ ausgewertet" : `✗ ${r.reason}`}</td></tr>`).join("");
+  $("diagnose-table").innerHTML = revs.length
+    ? `<table>
+        <thead><tr><th>Nr.</th><th>Videozeit</th><th>Dauer (echt)</th><th>U/min (echt)</th><th>Status</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`
+    : `<p class="msg warn">Keine einzige Kurbelumdrehung gefunden – ist der Knöchel gut sichtbar?</p>`;
 }
 
 // Modellvergleich: eine Zeile pro Analyse dieses Videos (gleiche Fahrtrichtung für alle)
 function renderComparison() {
   const rows = runs.map((run) => {
-    const p = processAnalysis(run, CONFIG, facingOverride());
+    const p = processAnalysis(run, CONFIG, overrides());
     const m = computeSideMetrics(p, CONFIG);
     const k = m.kneeFlexionUT;
     const t = run.timing;
-    return `<tr><td>${run.model.model}</td><td>${run.model.delegate}</td>` +
+    return `<tr><td>${run.model.model}</td><td>${run.model.delegate}</td><td>${num(run.fps, run.fps % 1 ? 2 : 0)}</td>` +
       `<td>${num(t.totalMs / 1000, 1)} s</td><td>${num(t.detectMs / t.frames, 0)} ms</td>` +
       `<td>${pct(p.quality.validRate)}</td><td>${m.cycles.length}</td>` +
       `<td>${deg(k.median)}</td><td>${deg(k.iqr)}</td></tr>`;
@@ -338,7 +462,7 @@ function renderComparison() {
   $("comparison").innerHTML = `
     <h3>Modellvergleich (dieses Video)</h3>
     <table>
-      <thead><tr><th>Modell</th><th>Hardware</th><th>Laufzeit gesamt</th><th>Erkennung/Frame</th>
+      <thead><tr><th>Modell</th><th>Hardware</th><th>Bilder/s</th><th>Laufzeit gesamt</th><th>Erkennung/Frame</th>
         <th>Brauchbare Frames</th><th>Zyklen</th><th>Kniebeugung UT Median</th><th>IQR</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
@@ -417,7 +541,8 @@ function drawAnalyzedAt(t) {
   if (!processed) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const n = analysis.raw.length;
-  const i = Math.min(n - 1, Math.max(0, Math.round(t * processed.fps - 0.5)));
+  // Frame aus der VIDEOzeit (processed.fps wäre bei Zeitlupe die echte Bildrate)
+  const i = Math.min(n - 1, Math.max(0, Math.round(t * processed.videoFps - 0.5)));
   const pts = {};
   for (const name of KEYPOINT_NAMES) pts[name] = processed.points[name][i];
   drawSkeleton(pts, CONFIG.overlay.colors.near);

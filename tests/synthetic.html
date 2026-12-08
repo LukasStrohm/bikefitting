@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test läuft …</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1d1f23; }
+    h1 { font-size: 1.3rem; }
+    #summary { font-weight: 600; padding: 0.5rem 0.8rem; border-radius: 6px; display: inline-block; }
+    .pass { background: #e6f4ea; color: #0b5d1e; }
+    .fail { background: #fdecea; color: #8a1c14; }
+    table { border-collapse: collapse; margin-top: 1rem; font-size: 0.9rem; }
+    th, td { padding: 0.3rem 0.6rem; border-bottom: 1px solid #e3e5e8; text-align: left; vertical-align: top; }
+    th { background: #f4f5f7; }
+    td.status { font-weight: 700; white-space: nowrap; }
+    tr.pass td.status { color: #0b5d1e; }
+    tr.fail td.status { color: #b3261e; }
+    tr.case td { background: #f4f5f7; font-weight: 600; padding-top: 0.8rem; }
+  </style>
+</head>
+<body>
+  <h1>Synthetischer Test: Analyse-Pipeline</h1>
+  <p>Künstlich erzeugte Bewegung (Fahrer fährt im Bild nach links, 90 U/min), durch die echten
+    Module der App geschickt. Öffnen mit VS Code „Live Server“. Grün = Prüfung bestanden, Rot = nicht bestanden.</p>
+  <p id="summary">läuft …</p>
+  <table>
+    <thead><tr><th>Prüfung</th><th>Erwartet</th><th>Ist</th><th></th></tr></thead>
+    <tbody id="results"></tbody>
+  </table>
+
+<script type="module">
+import { CONFIG } from "../js/config.js";
+import { processAnalysis, frameRateFromTimes, chooseSampleFps, suggestSlowFactor } from "../js/analysis.js";
+import { computeSideMetrics } from "../js/metrics.js";
+
+// ---------------------------------------------------------------------------
+// Künstliche Daten
+// videoToReal: rechnet Videozeit (s) in echte Zeit (s) um – so lassen sich
+// Echtzeit, Zeitlupe und Zeitlupe mit Normaltempo-Abschnitten erzeugen.
+// ---------------------------------------------------------------------------
+const FPS = 30, RPM = 90, L = 300;
+const HIP = { x: 500, y: 400 }, CENTER = { x: 520, y: 700 }, R = 90;
+
+// fps: Abtastrate in Bildern pro Sekunde Videozeit (Standard 30); rpm: echte Trittfrequenz
+function makeAnalysis(videoSeconds, videoToReal, fps = FPS, rpm = RPM) {
+  const raw = [];
+  for (let i = 0; i < Math.round(videoSeconds * fps); i++) {
+    const tReal = videoToReal((i + 0.5) / fps);
+    // Fahrt nach links: vorne = kleineres x; Phase 0 = vorne, steigt beim Treten
+    const ph = 2 * Math.PI * (rpm / 60) * tReal;
+    const ankle = { x: CENTER.x - R * Math.cos(ph), y: CENTER.y + R * Math.sin(ph) };
+    // Knie per Kosinussatz (Ober- und Unterschenkel je L), Knie zeigt nach vorne
+    const dx = ankle.x - HIP.x, dy = ankle.y - HIP.y, d = Math.hypot(dx, dy);
+    const a = Math.acos(d / (2 * L)), base = Math.atan2(dy, dx);
+    const knee = { x: HIP.x + L * Math.cos(base + a), y: HIP.y + L * Math.sin(base + a) };
+    let toe = { x: ankle.x - 70, y: ankle.y + 15 };
+    const heel = { x: ankle.x + 25, y: ankle.y + 10 };
+    if (i % 50 === 7) toe = { x: ankle.x + 60, y: ankle.y };     // Fußspitze hinter Ferse
+    if (i % 50 === 23) toe = { x: ankle.x - 200, y: ankle.y };   // Fuß viel zu lang
+    const P = (p, c) => ({ x: p.x, y: p.y, confidence: c });
+    const side = (c) => ({
+      hip: P(HIP, c), knee: P(knee, c), ankle: P(ankle, c), heel: P(heel, c), toe: P(toe, c),
+      shoulder: P({ x: 330, y: 250 }, c), elbow: P({ x: 280, y: 300 }, c), wrist: P({ x: 230, y: 340 }, c),
+    });
+    raw.push({ left: side(0.95), right: side(0.55), nose: P({ x: 280, y: 180 }, 0.9) });
+  }
+  return {
+    fps, sampling: { fps, source: "detected", nativeFps: fps }, raw, times: [], duration: videoSeconds, truncated: false, width: 1000, height: 1000,
+    model: {}, timing: {}, camera: { checked: false, reason: "" },
+  };
+}
+
+// Erwartete Kniebeugung am UT (geometrisch): Knöchel am tiefsten Punkt
+const dUT = Math.hypot(CENTER.x - HIP.x, CENTER.y + R - HIP.y);
+const EXPECTED_KNEE = 180 - (Math.acos((2 * L * L - dUT * dUT) / (2 * L * L)) * 180) / Math.PI;
+
+function run(analysis, overrides) {
+  const p = processAnalysis(analysis, CONFIG, overrides);
+  return { p, m: computeSideMetrics(p, CONFIG) };
+}
+
+// ---------------------------------------------------------------------------
+// Prüfungen
+// ---------------------------------------------------------------------------
+const results = [];
+const section = (title) => results.push({ section: title });
+function check(name, expected, actual, ok) {
+  results.push({ name, expected, actual, ok: Boolean(ok) });
+}
+const near = (a, b, tol) => a != null && Math.abs(a - b) <= tol;
+const f1 = (x) => (x == null ? "–" : x.toFixed(1));
+
+try {
+  // A: Echtzeit, 20 s
+  section("A: Echtzeit (20 s, 600 Frames)");
+  const A = run(makeAnalysis(20, (t) => t));
+  check("Fahrtrichtung automatisch", "left", A.p.facingAuto, A.p.facingAuto === "left");
+  check("Kameranahe Körperseite", "left", A.p.bodySide, A.p.bodySide === "left");
+  check("Zeitlupenfaktor", "1 (Echtzeit)", A.p.timeScale.factor, A.p.timeScale.factor === 1);
+  check("Tret-Zyklen", "28–30", A.m.cycles.length, A.m.cycles.length >= 28 && A.m.cycles.length <= 30);
+  check("Trittfrequenz Median", "90 ± 1 U/min", f1(A.m.cadence.median), near(A.m.cadence.median, 90, 1));
+  check("Kniebeugung am UT", `${EXPECTED_KNEE.toFixed(1)} ± 1°`, f1(A.m.kneeFlexionUT.median), near(A.m.kneeFlexionUT.median, EXPECTED_KNEE, 1));
+  check("Unplausible Fußpunkte", "24 (12 + 12)", `${A.p.quality.foot.invalid} (${A.p.quality.foot.behind} + ${A.p.quality.foot.length})`,
+    A.p.quality.foot.behind === 12 && A.p.quality.foot.length === 12);
+  check("Fußspitze nach Interpolation gültig", "100 %", `${Math.round(A.p.quality.points.toe.validRate * 100)} %`, A.p.quality.points.toe.validRate === 1);
+
+  // B: dieselbe Bewegung, 8× Zeitlupe (160 s Video, 4800 Frames)
+  // 90 U/min in 8× -> 11,25 U/min Videozeit: 4× (45) und 8× (90) liegen beide in 40–140 -> nachfragen
+  section("B: dieselbe Bewegung als 8× Zeitlupe (160 s Video, 4800 Frames)");
+  const Bauto = run(makeAnalysis(160, (t) => t / 8));
+  const candB = Bauto.p.timeScale.candidates.map((c) => `${c.factor}× (${Math.round(c.rpm)})`).join(", ");
+  check("Mehrere Faktoren möglich → Rückfrage (pending)", "ja", Bauto.p.timeScale.pending ? "ja" : "nein", Bauto.p.timeScale.pending === true);
+  check("Kandidaten", "4× (45), 8× (90)", candB, candB === "4× (45), 8× (90)");
+  check("Kein automatischer Hinweis „Zeitlupe erkannt (ca. …)“ (stattdessen Rückfrage)", "fehlt",
+    Bauto.p.warnings.some((w) => w.text.startsWith("Zeitlupe erkannt")) ? "vorhanden" : "fehlt",
+    !Bauto.p.warnings.some((w) => w.text.startsWith("Zeitlupe erkannt")));
+  const B = run(makeAnalysis(160, (t) => t / 8), { slowFactor: 8 });
+  check("Nach Auswahl 8×: keine Rückfrage mehr", "8× (manual), pending nein",
+    `${B.p.timeScale.factor}× (${B.p.timeScale.source}), pending ${B.p.timeScale.pending ? "ja" : "nein"}`,
+    B.p.timeScale.factor === 8 && B.p.timeScale.source === "manual" && !B.p.timeScale.pending);
+  check("Tret-Zyklen gleich wie A", A.m.cycles.length, B.m.cycles.length, B.m.cycles.length === A.m.cycles.length);
+  check("Trittfrequenz gleich wie A", f1(A.m.cadence.median), f1(B.m.cadence.median), near(B.m.cadence.median, A.m.cadence.median, 1));
+  check("Kniebeugung am UT gleich wie A", f1(A.m.kneeFlexionUT.median), f1(B.m.kneeFlexionUT.median), near(B.m.kneeFlexionUT.median, A.m.kneeFlexionUT.median, 1));
+
+  // C: 4× Zeitlupe
+  section("C: dieselbe Bewegung als 4× Zeitlupe (80 s Video)");
+  // 22,5 U/min Videozeit: 2× (45) und 4× (90) möglich, 8× (180) zu schnell
+  const Cauto = run(makeAnalysis(80, (t) => t / 4));
+  const candC = Cauto.p.timeScale.candidates.map((c) => `${c.factor}×`).join(", ");
+  check("Rückfrage mit Kandidaten", "pending: 2×, 4×", `${Cauto.p.timeScale.pending ? "pending" : "auto"}: ${candC}`,
+    Cauto.p.timeScale.pending && candC === "2×, 4×");
+  const C = run(makeAnalysis(80, (t) => t / 4), { slowFactor: 4 });
+  check("Nach Auswahl 4×", "4×", `${C.p.timeScale.factor}×`, C.p.timeScale.factor === 4);
+  check("Trittfrequenz", "90 ± 1 U/min", f1(C.m.cadence.median), near(C.m.cadence.median, 90, 1));
+
+  // D: iPhone-Zeitlupe: 3 s Normaltempo, 15 s echte Zeit in 8× (120 s Video), 3 s Normaltempo
+  section("D: Zeitlupe mit Normaltempo am Anfang und Ende (3 s + 120 s + 3 s Video)");
+  const ramp = (t) => (t < 3 ? t : t < 123 ? 3 + (t - 3) / 8 : 18 + (t - 123));
+  const D = run(makeAnalysis(126, ramp), { slowFactor: 8 });   // 8× gewählt (automatisch: Rückfrage)
+  const slowStart = 3 * FPS, slowEnd = 123 * FPS;
+  const inSlow = D.m.cycles.every((c) => c.start >= slowStart && c.end <= slowEnd);
+  // Schnelle Umdrehungen + Übergänge (die Normaltempo-Teile werden mit der Zeitlupen-Zeitbasis
+  // stark geglättet, daher nicht jede schnelle Umdrehung einzeln prüfen)
+  const changed = D.m.revolutions.filter((r) => r.tempo === "faster" || r.tempo === "transition");
+  const changedOut = changed.every((r) => !r.accepted);
+  check("Zeitlupenfaktor", "8×", `${D.p.timeScale.factor}×`, D.p.timeScale.factor === 8);
+  check("Schnelle/Übergangs-Umdrehungen erkannt", "≥ 4", changed.length, changed.length >= 4);
+  check("… und alle ausgelassen", "ja", changedOut ? "ja" : "nein", changedOut);
+  check("Ausgewertete Zyklen nur im Zeitlupen-Teil", "ja", inSlow ? "ja" : "nein", inSlow);
+  check("Tret-Zyklen im Zeitlupen-Teil", "≥ 20", D.m.cycles.length, D.m.cycles.length >= 20);
+  check("Trittfrequenz", "90 ± 1 U/min", f1(D.m.cadence.median), near(D.m.cadence.median, 90, 1));
+  check("Hinweis „Tempo ändert sich“", "vorhanden", D.m.warnings.some((w) => w.text.includes("Tempo im Video ändert sich")) ? "vorhanden" : "fehlt",
+    D.m.warnings.some((w) => w.text.includes("Tempo im Video ändert sich")));
+
+  // E: B, aber manuell „Echtzeit“ gewählt -> alle Zyklen an der Grenze verworfen (alter Fehler)
+  section("E: 8× Zeitlupe, aber manuell „Echtzeit“ gewählt");
+  const E = run(makeAnalysis(160, (t) => t / 8), { slowFactor: 1 });
+  const allBelow = E.m.revolutions.length > 0 && E.m.revolutions.every((r) => !r.accepted && r.reason.includes(`< ${CONFIG.cycles.minRpm}`));
+  check("Faktor manuell", "1 (manual)", `${E.p.timeScale.factor} (${E.p.timeScale.source})`, E.p.timeScale.factor === 1 && E.p.timeScale.source === "manual");
+  check("Ausgewertete Zyklen", 0, E.m.cycles.length, E.m.cycles.length === 0);
+  check("Alle Umdrehungen mit Grund „< 40“ verworfen", "ja", allBelow ? "ja" : "nein", allBelow);
+
+  // F: dieselbe Bewegung wie A, aber mit 60 Bildern/s abgetastet (60-fps-Video)
+  section("F: Echtzeit mit 60 fps (20 s, 1200 Frames)");
+  const F = run(makeAnalysis(20, (t) => t, 60));
+  check("Zeitlupenfaktor", "1 (Echtzeit)", F.p.timeScale.factor, F.p.timeScale.factor === 1);
+  check("Bildrate für Filter/Zyklen", 60, F.p.fps, F.p.fps === 60);
+  check("Tret-Zyklen gleich wie A", A.m.cycles.length, F.m.cycles.length, Math.abs(F.m.cycles.length - A.m.cycles.length) <= 1);
+  check("Trittfrequenz", "90 ± 1 U/min", f1(F.m.cadence.median), near(F.m.cadence.median, 90, 1));
+  check("Kniebeugung am UT", `${EXPECTED_KNEE.toFixed(1)} ± 1°`, f1(F.m.kneeFlexionUT.median), near(F.m.kneeFlexionUT.median, EXPECTED_KNEE, 1));
+  check("Unplausible Fußpunkte", "48 (24 + 24)", `${F.p.quality.foot.invalid} (${F.p.quality.foot.behind} + ${F.p.quality.foot.length})`,
+    F.p.quality.foot.behind === 24 && F.p.quality.foot.length === 24);
+  check("Fußspitze nach Interpolation gültig", "100 %", `${Math.round(F.p.quality.points.toe.validRate * 100)} %`, F.p.quality.points.toe.validRate === 1);
+
+  // H: eindeutige Zeitlupe: 56 U/min in 8× -> 7 U/min Videozeit; nur 8× (56) liegt in 40–140 (4× = 28)
+  section("H: eindeutige 8× Zeitlupe (56 U/min, 120 s Video)");
+  const H = run(makeAnalysis(120, (t) => t / 8, FPS, 56));
+  check("Nur ein Faktor möglich → automatisch, keine Rückfrage", "8× (auto), pending nein",
+    `${H.p.timeScale.factor}× (${H.p.timeScale.source}), pending ${H.p.timeScale.pending ? "ja" : "nein"}`,
+    H.p.timeScale.factor === 8 && H.p.timeScale.source === "auto" && !H.p.timeScale.pending);
+  check("Hinweis „Zeitlupe erkannt (ca. 8×)“", "vorhanden",
+    H.p.warnings.some((w) => w.text.startsWith("Zeitlupe erkannt (ca. 8×)")) ? "vorhanden" : "fehlt",
+    H.p.warnings.some((w) => w.text.startsWith("Zeitlupe erkannt (ca. 8×)")));
+  check("Trittfrequenz", "56 ± 1 U/min", f1(H.m.cadence.median), near(H.m.cadence.median, 56, 1));
+
+  // I: Faktorvorschlag direkt, Werte wie beim echten Testvideo (iPhone 120 fps = 4×, ca. 13,5 U/min Videozeit)
+  section("I: Faktorvorschlag wie beim echten Testvideo");
+  const sI = suggestSlowFactor(13.5, CONFIG.slowMotion, CONFIG.cycles);
+  const candI = sI.candidates.map((c) => `${c.factor}× (${Math.round(c.rpm)})`).join(", ");
+  check("Mehrdeutig → nachfragen", "ja", sI.ambiguous ? "ja" : "nein", sI.ambiguous === true);
+  check("Kandidaten", "4× (54), 8× (108)", candI, candI === "4× (54), 8× (108)");
+  const sNorm = suggestSlowFactor(85, CONFIG.slowMotion, CONFIG.cycles);
+  check("Normale Trittfrequenz → Echtzeit, keine Rückfrage", "1×, nein", `${sNorm.factor}×, ${sNorm.ambiguous ? "ja" : "nein"}`,
+    sNorm.factor === 1 && !sNorm.ambiguous);
+
+  // G: Bildrate aus Zeitstempeln (requestVideoFrameCallback) und Wahl der Abtastrate
+  section("G: Bildrate erkennen und Abtastrate wählen");
+  const FR = CONFIG.frameRate;
+  // Zeitstempel wie vom Browser: Abstand 1/fps, einzelne Bilder ausgelassen, leichtes Rauschen
+  const stamps = (fps, n, skipEvery = 0, jitter = 0) => {
+    const out = [];
+    for (let i = 0, k = 0; out.length < n; i++) {
+      if (skipEvery && i % skipEvery === skipEvery - 1) continue;
+      out.push(i / fps + (k++ % 2 ? jitter : -jitter));
+    }
+    return out;
+  };
+  // Rauschen 50 µs (Rundung der Zeitstempel); 59,94 vs. 60 ist für die Analyse ohnehin egal (0,1 %)
+  const r60 = frameRateFromTimes(stamps(60, 30, 7, 0.00005), FR);
+  check("60 fps mit ausgelassenen Bildern + Rauschen", 60, r60, r60 === 60);
+  const r2997 = frameRateFromTimes(stamps(30000 / 1001, 30), FR);
+  check("29,97 fps", 29.97, r2997, r2997 === 29.97);
+  const r25 = frameRateFromTimes(stamps(25, 30), FR);
+  check("25 fps", 25, r25, r25 === 25);
+  // 120-fps-Video auf 60-Hz-Bildschirm: Browser zeigt nur jedes 2. Bild -> 60 (Grenze ist ohnehin 60)
+  const r120 = frameRateFromTimes(stamps(60, 30), FR);
+  check("120-fps-Video auf 60-Hz-Bildschirm", 60, r120, r120 === 60);
+  const rFew = frameRateFromTimes([0, 0.033, 0.066], FR);
+  check("Zu wenige Bilder", "null", String(rFew), rFew === null);
+  const s120 = chooseSampleFps(120, null, CONFIG.analysis);
+  check("Video 120 fps → Abtastrate", `${CONFIG.analysis.maxFps} (detected)`, `${s120.fps} (${s120.source})`, s120.fps === CONFIG.analysis.maxFps && s120.source === "detected");
+  const s30 = chooseSampleFps(30, null, CONFIG.analysis);
+  check("Video 30 fps (z. B. Zeitlupe) → Abtastrate", "30 (detected)", `${s30.fps} (${s30.source})`, s30.fps === 30 && s30.source === "detected");
+  const sNone = chooseSampleFps(null, null, CONFIG.analysis);
+  check("Bildrate unbekannt → Standard", `${CONFIG.analysis.defaultFps} (default)`, `${sNone.fps} (${sNone.source})`, sNone.fps === CONFIG.analysis.defaultFps && sNone.source === "default");
+  const sMan = chooseSampleFps(60, 30, CONFIG.analysis);
+  check("Überschreibung 30 bei 60-fps-Video", "30 (manual)", `${sMan.fps} (${sMan.source})`, sMan.fps === 30 && sMan.source === "manual");
+} catch (e) {
+  check("Test ohne Absturz", "kein Fehler", e.message, false);
+  console.error(e);
+}
+
+// ---------------------------------------------------------------------------
+// Anzeige
+// ---------------------------------------------------------------------------
+const tbody = document.getElementById("results");
+for (const r of results) {
+  const tr = document.createElement("tr");
+  if (r.section) {
+    tr.className = "case";
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    td.textContent = r.section;
+    tr.append(td);
+  } else {
+    tr.className = r.ok ? "pass" : "fail";
+    for (const text of [r.name, r.expected, r.actual, r.ok ? "✓ bestanden" : "✗ nicht bestanden"]) {
+      const td = document.createElement("td");
+      td.textContent = String(text);
+      tr.append(td);
+    }
+    tr.lastChild.className = "status";
+  }
+  tbody.append(tr);
+}
+const checks = results.filter((r) => !r.section);
+const passed = checks.filter((r) => r.ok).length;
+const allOk = passed === checks.length;
+const summary = document.getElementById("summary");
+summary.textContent = `${passed} / ${checks.length} Prüfungen bestanden`;
+summary.className = allOk ? "pass" : "fail";
+// Für automatische Läufe (Headless-Browser): Ergebnis im Titel
+document.title = `${allOk ? "PASS" : "FAIL"} ${passed}/${checks.length} – Synthetischer Test`;
+</script>
+</body>
+</html>

@@ -25,8 +25,11 @@ export const CONFIG = {
 
   // Frame-für-Frame-Analyse
   analysis: {
-    fps: 30,                 // Abtastrate: so viele Bilder pro Sekunde werden ausgewertet
-    maxSeconds: 120,         // längere Videos nur bis hierhin analysieren
+    // Abtastrate = echte Bildrate der Videodatei (wird beim Laden gemessen), aber höchstens maxFps.
+    // Bei Zeitlupen gilt die Bildrate der DATEI (meist 30), nicht die der Aufnahme.
+    maxFps: 60,              // mehr Bilder pro Sekunde Videozeit werden nie ausgewertet
+    defaultFps: 30,          // falls die Bildrate nicht erkannt werden kann
+    maxSeconds: 120,         // längere Videos nur bis hierhin analysieren (Videozeit)
     minConfidence: 0.5,      // Punkte mit geringerer confidence werden verworfen
     corePoints: ["hip", "knee", "ankle"],   // ohne diese ist ein Frame unbrauchbar
     // Fahrtrichtung: Median-Abstand (x) von Nase/Handgelenken zur Hüftmitte muss mindestens
@@ -53,6 +56,28 @@ export const CONFIG = {
     minRpm: 40,              // Zyklen außerhalb dieser Trittfrequenz werden verworfen
     maxRpm: 140,
     minCycles: 5,            // weniger erkannte Zyklen -> Warnung
+  },
+
+  // Zeitlupe + Tempowechsel. Die Videodatei sagt nicht, ob sie gestreckt ist –
+  // die App schätzt es aus der Dauer der Kurbelumdrehungen (in Videozeit).
+  slowMotion: {
+    factors: [1, 2, 4, 8],   // wählbare Faktoren (1 = Echtzeit)
+    triggerBelowRpm: 40,     // geschätzte Trittfrequenz darunter -> Zeitlupe vermuten
+    plausibleRpm: [60, 110], // Faktor so wählen, dass die echte Trittfrequenz hier liegt
+    targetRpm: 85,           // bei mehreren passenden Faktoren: am nächsten hieran
+    minRevolutions: 2,       // so viele gleichmäßige Umdrehungen braucht die Schätzung
+    // Umdrehungen, die mehr als diesen Faktor schneller/langsamer sind als das
+    // vorherrschende Tempo, werden nicht ausgewertet (Zeitlupen-Übergang, Treten unterbrochen)
+    speedChangeRatio: 1.6,
+  },
+
+  // Messung der Bildrate: Video kurz stumm abspielen, Zeitstempel der Bilder auswerten
+  frameRate: {
+    sampleFrames: 30,        // so viele Bilder messen (< 1 s bei 30 fps)
+    timeoutMs: 3000,         // spätestens dann abbrechen
+    // auf übliche Bildraten runden, wenn die Messung höchstens 3 % daneben liegt
+    commonRates: [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 120, 240],
+    snapTolerance: 0.03,
   },
 
   // Erkennung von Kamerabewegung über Hintergrund-Bildstücke

@@ -132,6 +132,10 @@ progress { width: 100%; height: 1rem; }
 .msg.warn { background: #fff6e0; border-left: 4px solid #e0a800; }
 .msg.info { background: #e8f0fe; border-left: 4px solid #1f6feb; }
 .msg.ok   { background: #e6f4ea; border-left: 4px solid #1e8e3e; }
+/* Rückfrage mit Auswahlknöpfen (z. B. Zeitlupenfaktor) */
+.msg.choice { padding: 0.8rem 1rem; font-size: 1rem; }
+.msg.choice p { margin: 0 0 0.6rem; }
+.choice-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 
 /* Qualitätstabelle */
 table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
@@ -155,4 +159,25 @@ th { background: #f4f5f7; }
 select { font: inherit; padding: 0.2rem 0.4rem; }
 
 h3 { font-size: 1rem; margin: 1.2rem 0 0.4rem; }
+
+/* Aufklappbare Bereiche (Aufnahme-Tipps, Diagnose) */
+details { margin: 0.6rem 0; }
+details > summary { cursor: pointer; font-weight: 600; color: #1f6feb; }
+.tips ul { margin: 0.4rem 0 0.6rem; padding-left: 1.2rem; font-size: 0.92rem; }
+
+/* Diagnose-Diagramm */
+.chart-wrap { position: relative; }
+#ankle-chart { display: block; width: 100%; height: 300px; outline-offset: 2px; }
+.chart-tooltip {
+  position: absolute;
+  max-width: 22rem;
+  padding: 0.35rem 0.55rem;
+  background: #fff;
+  border: 1px solid #d0d4da;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  font-size: 0.82rem;
+  pointer-events: none;
+}
+tr.rejected td:last-child { color: #8a4b1f; }
 .metric-preview { background: #f4f5f7; padding: 0.5rem 0.8rem; border-radius: 6px; }

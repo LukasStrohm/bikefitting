@@ -19,6 +19,19 @@
   <main>
     <section class="card">
       <h2>1. Video Seitenansicht</h2>
+      <details class="tips">
+        <summary>Tipps zur Aufnahme</summary>
+        <ul>
+          <li><strong>Handy fest abstellen</strong> (Stativ/Hocker), nicht freihand.</li>
+          <li>Kamera auf Hüfthöhe, <strong>im rechten Winkel zum Rad</strong>, ca. 2–3 m Abstand, Person in Bildmitte.</li>
+          <li>Eng anliegende Kleidung, gutes Licht, ganze Person und Rad im Bild.</li>
+          <li>30–60 s gleichmäßig treten, Hände an den Hoods.</li>
+          <li><strong>Videomodus: normales Video mit 60 fps</strong> (Kamera-Einstellungen, z. B. „1080p mit 60 fps“) – das ist die Empfehlung.</li>
+          <li>Zeitlupe geht auch: Die App schätzt den Faktor und fragt nach. Achtung, viele Handys
+            (z. B. iPhone) spielen den Anfang und das Ende einer Zeitlupe in Normaltempo ab –
+            diese Teile wertet die App nicht aus.</li>
+        </ul>
+      </details>
       <p class="row">
         <label for="side-video-input">Video:</label>
         <input type="file" id="side-video-input" accept="video/*">
@@ -60,6 +73,10 @@
 
     <section class="card" id="results" hidden>
       <h2>2. Aufnahme- und Erkennungsqualität</h2>
+      <div id="slow-choice" class="msg warn choice" role="alert" hidden>
+        <p id="slow-choice-text"></p>
+        <div id="slow-choice-buttons" class="choice-buttons"></div>
+      </div>
       <div id="warnings"></div>
       <p class="row">
         <label for="facing-select">Fahrtrichtung im Bild:</label>
@@ -70,7 +87,40 @@
         </select>
       </p>
       <p id="facing-info" class="status"></p>
+      <p class="row">
+        <label for="slow-select">Zeitlupe:</label>
+        <select id="slow-select">
+          <option value="auto">automatisch</option>
+          <option value="1">Echtzeit</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+          <option value="8">8×</option>
+        </select>
+      </p>
+      <p id="slow-info" class="status"></p>
       <div id="quality"></div>
+      <details id="diagnose" class="diagnose">
+        <summary>Diagnose: Knöchel-Bahn und Tret-Zyklen</summary>
+        <p class="hint small">
+          Höhe des kameranahen Knöchels über die Videozeit. Gestrichelt: Beginn jeder Kurbelumdrehung (9 Uhr).
+          ● UT (Fuß unten), ○ OT (Fuß oben); grün mit ✓ = ausgewertet, orange mit ✗ = verworfen (Grund in der Tabelle).
+          Mit der Maus oder den Pfeiltasten (Diagramm anklicken) lassen sich einzelne Zeitpunkte ansehen.
+        </p>
+        <div class="chart-wrap">
+          <canvas id="ankle-chart" tabindex="0" aria-label="Diagramm: Knöchel-Höhe über die Videozeit mit Tret-Zyklen; Werte in der Tabelle darunter"></canvas>
+          <div id="chart-tooltip" class="chart-tooltip" role="status" hidden></div>
+        </div>
+        <div id="diagnose-table"></div>
+        <p class="row">
+          <label for="fps-select">Abtastrate (Bilder pro Sekunde Videozeit):</label>
+          <select id="fps-select">
+            <option value="auto">automatisch (Bildrate des Videos, max. 60)</option>
+            <option value="30">30</option>
+            <option value="60">60</option>
+          </select>
+        </p>
+        <p id="fps-info" class="status"></p>
+      </details>
       <div id="comparison"></div>
     </section>
   </main>

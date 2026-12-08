@@ -1,0 +1,22 @@
+# Videos nie ins (öffentliche) Repo
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.webm
+*.WEBM
+*.m4v
+*.avi
+
+# Test- und Arbeitsordner
+scratchpad/
+tests/output/
+tmp/
+
+# Betriebssystem / OneDrive
+desktop.ini
+Thumbs.db
+.DS_Store
+
+# Lokale Claude-Code-Einstellungen
+.claude/settings.local.json
