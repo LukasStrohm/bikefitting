@@ -19,20 +19,52 @@
   <main>
     <section class="card">
       <h2>1. Video Seitenansicht</h2>
-      <details class="tips">
-        <summary>Tipps zur Aufnahme</summary>
+      <details class="tips" id="guide">
+        <summary>Anleitung zur Aufnahme – bitte vor dem Filmen lesen</summary>
+        <p class="small">Die Messung ist nur so gut wie das Video. Für den Vergleich mit späteren Fittings
+          jedes Mal <strong>dasselbe Setup</strong> verwenden.</p>
+
+        <h4>Rad und Kamera</h4>
         <ul>
-          <li><strong>Handy fest abstellen</strong> (Stativ/Hocker), nicht freihand.</li>
-          <li>Kamera auf Hüfthöhe, <strong>im rechten Winkel zum Rad</strong>, ca. 2–3 m Abstand, Person in Bildmitte.</li>
-          <li>Eng anliegende Kleidung, gutes Licht, ganze Person und Rad im Bild.</li>
+          <li>Rad auf der Rolle <strong>waagerecht</strong> (Vorderrad ggf. unterlegen) – sonst stimmen Rücken- und Hüftwinkel nicht.</li>
+          <li><strong>Handy fest abstellen</strong> (Stativ, Hocker), nicht freihand. Die App erkennt Wackeln und warnt.</li>
+          <li>Kamera auf <strong>Hüfthöhe</strong>, <strong>im rechten Winkel zum Rad</strong>, ca. 2–3 m Abstand.</li>
+          <li>Person in der <strong>Bildmitte</strong> (am Bildrand verzerrt die Linse), ganze Person und ganzes Rad im Bild, quer filmen.</li>
+          <li>Ausgewertet wird die Körperseite, die zur Kamera zeigt. Die App erkennt sie selbst an der Fahrtrichtung.</li>
+          <li>Für spätere Vergleiche: Position von Stativ und Rad am Boden markieren oder Abstand und Höhe notieren.</li>
+        </ul>
+
+        <h4>Kleidung und Licht</h4>
+        <ul>
           <li><strong>Kurze, enge Hose, Knie gut sichtbar</strong> – weite oder lange Hosen verdecken das Knie,
             dann erkennt das Modell es unsicher und es entstehen Lücken in der Messung.</li>
-          <li>30–60 s gleichmäßig treten, Hände an den Hoods.</li>
-          <li><strong>Videomodus: normales Video mit 60 fps</strong> (Kamera-Einstellungen, z. B. „1080p mit 60 fps“) – das ist die Empfehlung.</li>
+          <li>Eng anliegendes Oberteil, gutes und gleichmäßiges Licht (nicht gegen ein helles Fenster filmen).</li>
+          <li>Optional: farbige Klebepunkte auf Hüftknochen (Trochanter), seitlichem Kniegelenk, Außenknöchel,
+            Schulter, Ellbogen und Handgelenk – hilft beim manuellen Markieren (Karte 4).</li>
+        </ul>
+
+        <h4>Filmen</h4>
+        <ul>
+          <li><strong>Normales Video mit 60 fps</strong> (Kamera-Einstellungen, z. B. „1080p mit 60 fps“) – das ist die Empfehlung.</li>
+          <li>Vorher kurz einfahren, dann <strong>30–60 s gleichmäßig treten</strong>, Hände an den Hoods (Bremsgriffen).</li>
+          <li>So treten, wie du es unten bei <strong>Intensität</strong> angibst (locker oder zügig) – der Zielbereich für die Sattelhöhe hängt davon ab.</li>
           <li>Zeitlupe geht auch: Die App schätzt den Faktor und fragt nach. Achtung, viele Handys
             (z. B. iPhone) spielen den Anfang und das Ende einer Zeitlupe in Normaltempo ab –
             diese Teile wertet die App nicht aus.</li>
+          <li>Das Video bleibt auf deinem Gerät – es wird nicht hochgeladen und nicht gespeichert.</li>
         </ul>
+
+        <h4>Checkliste vor dem Hochladen</h4>
+        <ul class="checklist" id="guide-checklist">
+          <li><label><input type="checkbox"> Rad waagerecht, Handy fest abgestellt</label></li>
+          <li><label><input type="checkbox"> Kamera auf Hüfthöhe, rechter Winkel zum Rad, 2–3 m Abstand</label></li>
+          <li><label><input type="checkbox"> Ganze Person und Rad im Bild, Person in der Mitte</label></li>
+          <li><label><input type="checkbox"> Kurze, enge Hose – Knie gut sichtbar</label></li>
+          <li><label><input type="checkbox"> Gutes Licht, nicht gegen das Fenster</label></li>
+          <li><label><input type="checkbox"> 60 fps, 30–60 s gleichmäßig getreten, Hände an den Hoods</label></li>
+          <li><label><input type="checkbox"> Gleiches Setup wie beim letzten Fitting (für den Vergleich)</label></li>
+        </ul>
+        <p class="small hint" id="guide-count" aria-live="polite"></p>
       </details>
       <p class="row">
         <label for="side-video-input">Video:</label>

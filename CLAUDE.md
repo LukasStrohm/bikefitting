@@ -69,7 +69,7 @@ tests/fixtures/      webm.js (Testvideo nur im Speicher), synthetic-person.js (L
   - Optional: farbige Klebepunkte auf Trochanter, seitlichem Kniegelenk, Außenknöchel, Schulter, Ellbogen, Handgelenk
   - 30–60 s gleichmäßig treten, Hände an den Hoods
   - **Videomodus: normales Video mit 60 fps als Standard-Empfehlung.** Zeitlupe nur als Option, mit Hinweis: Die App schätzt den Faktor und fragt nach; iPhone-Zeitlupen laufen am Anfang/Ende in Normaltempo, diese Teile werden nicht ausgewertet.
-  - (In der App als aufklappbare „Tipps zur Aufnahme“ in der Upload-Karte, vollständige Anleitung in Meilenstein 7.)
+  - In der App: aufklappbare „Anleitung zur Aufnahme“ in Karte 1 (seit 7d, siehe unten).
 - App fragt ab: **Intensität beim Filmen** (locker / zügig), Kurbellänge, Ziel (Komfort/Langstrecke oder Sportlich).
 - App erkennt Kamerabewegung (Drift fester Punkte) und warnt.
 - **Seitenansicht: Fahrtrichtung im Bild wird automatisch bestimmt** (Median der x-Position von Nase und Handgelenken relativ zur Hüftmitte). Fahrtrichtung links im Bild = linke Körperseite zur Kamera. Erkannte Richtung und abgeleitete Körperseite werden angezeigt und sind **manuell änderbar**. Die Körperseite (`bodySide`) und ob sie automatisch/manuell bestimmt wurde, werden mit dem Fitting gespeichert. Gegenprobe: Wird die kameraferne Seite deutlich sicherer erkannt, Warnung.
@@ -144,7 +144,7 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 8. ~~Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich~~ → **zurückgestellt** (Entscheidung von Lukas: erst eine laufende App, Verbesserungen danach)
 
 ## Stand & Erkenntnisse (nach Meilenstein 5)
-**Erledigt:** Meilenstein 1–5, 7a–7c. **Meilenstein 6 und 8 zurückgestellt**, weiter mit 7d (Aufnahme-Anleitung) und 7e (GitHub Pages).
+**Erledigt:** Meilenstein 1–5, 7a–7d. **Meilenstein 6 und 8 zurückgestellt**, weiter mit 7e (GitHub Pages).
 
 **Meilenstein 7 – Plan (von Lukas freigegeben):** 7a Speichern + Profile (+ Ablauf-Test zuerst), 7b Verlauf, 7c Export/Import, 7d Aufnahme-Anleitung, 7e GitHub Pages. Festlegungen:
 - **Verlauf-Schwelle** = max(Untergrenze, Bootstrap-Unsicherheit des Medians), Untergrenze vorläufig 3° in config.js – nicht ±5°: die ±5° sind überwiegend Modellversatz und heben sich bei gleichem Modell und Setup auf.
@@ -177,6 +177,11 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 - „Importieren …“: `parseImport` prüft streng (importierte Daten sind fremd): JSON, Kennung `app`, Version ≤ eigene, Profile (Kennung, Name ≤ 40, eindeutig), Fittings (Kennung eindeutig, Profil in der Datei, Datum, Rad/Änderung-Länge, Modell, Eingaben aus den erlaubten Optionen, genau eine Körperseite, Metriken nur Zahlen/null, Einzelwerte nur Zahlen, Hinweise/Empfehlungstexte nur Text). Fehler → rote Meldung, nichts übernommen. Größer als `storage.importMaxMB` (20) → abgelehnt.
 - `mergeImport` **führt zusammen, ersetzt nie** (von Lukas so gewählt): Profile mit gleichem Namen (ohne Groß/Klein) werden zusammengelegt, Profil-Kennung schon vergeben (anderer Name) → neue Kennung; Fittings mit vorhandener Kennung werden übersprungen („schon vorhanden, nicht überschrieben“). Meldung mit Zahlen (neu / vorhanden / Profile). Zweimal importieren ist harmlos.
 - Tests E1–E3 in synthetic.html (Hin und zurück, zweimal, Zusammenführen, Kennungs-Konflikt, Vorhandenes bleibt, 13 ungültige Dateien). Ablauf-Test: Export (Inhalt = gespeichert, Dateiname), leerer Browser → Import → Liste wieder da, nochmal importieren, kaputte Datei, Neuladen. Gegenproben rot: Duplikate nicht übersprungen, Einzelwerte nicht geprüft, Vorhandenes überschrieben, Export ohne Fittings, Import ohne Prüfung (Testseite hängt → zählt als Fehler).
+
+**7d erledigt – Anleitung zur Aufnahme (Karte 1, `<details id="guide">`, zugeklappt):**
+- Abschnitte: Rad und Kamera (Rad auf der Rolle **waagerecht** – sonst stimmen Rücken-/Hüftwinkel nicht; Handy fest; Hüfthöhe, rechter Winkel, 2–3 m; Bildmitte, quer; kameranahe Seite wird ausgewertet; Position für spätere Vergleiche markieren/notieren), Kleidung und Licht (kurze enge Hose, nicht gegen Fenster, optional Klebepunkte), Filmen (60 fps, einfahren, 30–60 s, Hoods, so treten wie bei „Intensität“ angegeben, Zeitlupe mit Hinweis, Video bleibt auf dem Gerät).
+- Checkliste mit 7 Punkten zum Abhaken, Zähler „x von 7 abgehakt“ – nur eine Hilfe, sperrt nichts, wird nicht gespeichert.
+- Ablauf-Test: zugeklappt, Abschnitte, Zähler, alles abgehakt, 400 px. Gelernt: Die Prüfung „ragt nichts über die Karte“ mit den Rändern der Elemente übersieht überstehenden **Text** (kein eigenes Element) → zusätzlich `scrollWidth > clientWidth` der Karte prüfen (Gegenprobe `white-space: nowrap` war vorher grün, jetzt rot; auch für die Detailansicht in Karte 6 ergänzt).
 
 **Meilenstein 8 zurückgestellt (Entscheidung von Lukas):** erst eine laufende App (M7 komplett inkl. GitHub Pages), Verbesserungen wie RTMPose später.
 

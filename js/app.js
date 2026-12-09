@@ -148,6 +148,19 @@ function setButtonState(state, info = {}) {
   }
 }
 
+// --- Anleitung zur Aufnahme: Checkliste zählen (nur Hilfe, sperrt nichts, wird nicht gespeichert) ---
+{
+  const boxes = [...document.querySelectorAll("#guide-checklist input")];
+  const count = () => {
+    const done = boxes.filter((b) => b.checked).length;
+    $("guide-count").textContent = done === boxes.length
+      ? "Alles abgehakt – gute Voraussetzungen für eine genaue Messung."
+      : `${done} von ${boxes.length} abgehakt (nur eine Hilfe, du kannst das Video auch so laden).`;
+  };
+  for (const b of boxes) b.addEventListener("change", count);
+  count();
+}
+
 // --- Modell wählen ---------------------------------------------------------
 const VARIANTS = CONFIG.pose.mediapipe.variants;
 for (const [value, v] of Object.entries(VARIANTS)) {

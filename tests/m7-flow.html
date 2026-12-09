@@ -101,6 +101,30 @@ try {
   check("Start: statt Auswahl „Noch kein Profil“", "Auswahl versteckt, Hinweis sichtbar",
     `Auswahl ${shown($("profile-select")) ? "sichtbar" : "versteckt"}, Hinweis ${shown($("profile-none")) ? "sichtbar" : "versteckt"}`,
     !shown($("profile-select")) && shown($("profile-none")));
+  // Anleitung zur Aufnahme (7d): zugeklappt, Checkliste zählt mit, bei 400 px bleibt alles in der Karte
+  const guide = $("guide"), boxes = [...win.document.querySelectorAll("#guide-checklist input[type=checkbox]")];
+  check("Anleitung vorhanden, zu Beginn zugeklappt", "zu, Checkliste versteckt",
+    `${guide?.open ? "offen" : "zu"}, Checkliste ${shown($("guide-checklist")) ? "sichtbar" : "versteckt"}`, guide && !guide.open && !shown($("guide-checklist")));
+  guide.open = true;
+  check("Anleitung: Abschnitte und Checkliste", "≥ 4 Abschnitte, 7 Punkte, 0 von 7",
+    `${guide.querySelectorAll("h4").length} Abschnitte, ${boxes.length} Punkte, ${$("guide-count").textContent.slice(0, 12)}`,
+    guide.querySelectorAll("h4").length >= 4 && boxes.length === 7 && /^0 von 7/.test($("guide-count").textContent) && shown($("guide-checklist")));
+  boxes[0].click();
+  check("Häkchen zählt mit", "1 von 7", $("guide-count").textContent.slice(0, 8), /^1 von 7/.test($("guide-count").textContent));
+  for (const b of boxes.slice(1)) b.click();
+  check("Alles abgehakt → Bestätigung", "Alles abgehakt …", $("guide-count").textContent.slice(0, 20), /^Alles abgehakt/.test($("guide-count").textContent));
+  frameEl.style.width = "400px";
+  await new Promise((r) => setTimeout(r, 100));
+  const card1 = guide.closest(".card").getBoundingClientRect();
+  const overG = [...guide.querySelectorAll("*")].filter((el) => el.checkVisibility() && el.getBoundingClientRect().right > card1.right + 0.5)
+    .map((el) => el.tagName.toLowerCase());
+  // Auch überstehender Text (kein eigenes Element) zählt: Inhalt breiter als die Karte?
+  const cardEl1 = guide.closest(".card");
+  if (cardEl1.scrollWidth > cardEl1.clientWidth + 1) overG.push(`Karte ${cardEl1.scrollWidth} > ${cardEl1.clientWidth} px`);
+  check("400 px: Anleitung bleibt in der Karte", "nichts ragt heraus", overG.join(", ") || "nichts ragt heraus", overG.length === 0 && win.innerWidth <= 400);
+  frameEl.style.width = "";
+  guide.open = false;
+
   setValue(win, "profile-name", "Test");
   $("profile-add").click();
   check("Profil „Test“ angelegt und gewählt", "Test", $("profile-select").selectedOptions[0]?.textContent, $("profile-select").selectedOptions[0]?.textContent === "Test");
@@ -262,6 +286,7 @@ try {
     .filter((el) => !el.closest(".table-scroll") || el.classList.contains("table-scroll"))
     .filter((el) => el.getBoundingClientRect().right > cardR.right + 0.5 && el.checkVisibility())
     .map((el) => el.id || el.tagName.toLowerCase());
+  if ($("history-card").scrollWidth > $("history-card").clientWidth + 1) over.push(`Karte ${$("history-card").scrollWidth} > ${$("history-card").clientWidth} px`);
   check("400 px: Detailansicht bleibt in der Karte", "nichts ragt heraus", over.join(", ") || "nichts ragt heraus",
     over.length === 0 && win.innerWidth <= 400);
   frameEl.style.width = "";
