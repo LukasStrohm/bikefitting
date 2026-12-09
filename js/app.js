@@ -15,7 +15,7 @@ import {
 import { createMarkerEditor } from "./marker.js";
 import {
   browserStorage, loadData, saveData, emptyData, addProfile, selectProfile, upsertFitting, fittingsOf, bikesOf, newId,
-  removeFitting,
+  removeFitting, exportPayload, parseImport, mergeImport,
 } from "./storage.js";
 import { compareFittings, sideOf } from "./history.js";
 
@@ -382,6 +382,7 @@ let compareChoice = null;   // gewählter Vergleich: null = Standard, "" = keine
 const numSafe = (x, d = 1) => (typeof x === "number" && Number.isFinite(x) ? num(x, d) : "–");
 
 function renderHistory() {
+  renderIo();
   const el = $("history-list");
   const pid = currentProfileId();
   if (!pid) {
@@ -576,6 +577,64 @@ $("detail-delete").addEventListener("click", () => {
   if (session.id === f.id) session = { id: null, sig: null, savedAt: null };   // aktuelles Video kann neu gespeichert werden
   openId = null;
   renderBikes();
+  renderHistory();
+  renderSave();
+});
+
+// --- Export / Import (7c) ----------------------------------------------------
+const ioStatus = $("io-status");
+function showIo(level, text) {
+  ioStatus.hidden = !text;
+  ioStatus.className = text ? `msg ${level}` : "";
+  ioStatus.textContent = text ?? "";
+}
+// Export nur, wenn der Speicher lesbar ist und es etwas zu exportieren gibt
+function renderIo() {
+  $("export-btn").disabled = !storageOk || !(saved.profiles.length || saved.fittings.length);
+  $("import-btn").disabled = !storageOk;
+}
+
+$("export-btn").addEventListener("click", () => {
+  const now = new Date();
+  const blob = new Blob([JSON.stringify(exportPayload(saved, now), null, 1)], { type: "application/json" });
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  // Download über einen unsichtbaren Link; die Datei entsteht nur im Browser
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `bikefitting-export-${day}.json`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  showIo("ok", `Exportiert: ${saved.profiles.length} Profil(e), ${saved.fittings.length} Fitting(s) (${a.download}).`);
+});
+
+$("import-btn").addEventListener("click", () => $("import-input").click());
+$("import-input").addEventListener("change", async () => {
+  const input = $("import-input");
+  const file = input.files[0];
+  input.value = "";          // dieselbe Datei kann später erneut gewählt werden
+  if (!file) return;
+  if (!storageOk) { showIo("error", "Import nicht möglich: Die gespeicherten Daten sind nicht lesbar (siehe rote Meldung in Karte 1)."); return; }
+  if (file.size > SC.importMaxMB * 1e6) { showIo("error", `Die Datei ist zu groß (über ${SC.importMaxMB} MB) – nichts übernommen.`); return; }
+  let text;
+  try {
+    text = await file.text();
+  } catch (e) {
+    showIo("error", `Die Datei konnte nicht gelesen werden (${e.message}).`);
+    return;
+  }
+  const r = parseImport(text);
+  if (!r.ok) { showIo("error", r.error); return; }
+  const { data, stats } = mergeImport(saved, r);
+  if (!commit(data)) { showIo("error", "Import nicht gespeichert (siehe rote Meldung in Karte 1)."); return; }
+  const pl = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const parts = [`${pl(stats.fittingsNew, "Fitting", "Fittings")} neu`];
+  if (stats.fittingsSkipped) parts.push(`${stats.fittingsSkipped} schon vorhanden (nicht überschrieben)`);
+  if (stats.profilesNew) parts.push(`${pl(stats.profilesNew, "Profil", "Profile")} neu`);
+  if (stats.profilesMerged) parts.push(`${pl(stats.profilesMerged, "Profil", "Profile")} mit gleichem Namen zusammengelegt`);
+  showIo("ok", `Importiert aus „${file.name}“: ${parts.join(", ")}.`);
+  renderProfiles();
   renderHistory();
   renderSave();
 });

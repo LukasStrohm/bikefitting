@@ -284,7 +284,18 @@
       <h2>6. Gespeicherte Fittings</h2>
       <p class="msg info">
         Die Daten liegen <strong>nur in diesem Browser</strong> auf diesem Gerät. Browserdaten löschen, ein anderer Browser
-        oder ein anderes Gerät – dann sind sie nicht da. Bitte regelmäßig exportieren (Export kommt im nächsten Schritt).
+        oder ein anderes Gerät – dann sind sie nicht da. Bitte <strong>regelmäßig exportieren</strong> und die Datei aufbewahren.
+      </p>
+      <div class="controls">
+        <button type="button" id="export-btn">Alle Daten exportieren</button>
+        <button type="button" id="import-btn" class="secondary">Importieren …</button>
+        <input type="file" id="import-input" accept=".json,application/json" hidden>
+      </div>
+      <p id="io-status" role="status" hidden></p>
+      <p class="hint small">
+        Export: eine JSON-Datei mit allen Profilen und Fittings dieses Browsers (keine Videos).
+        Import fügt hinzu, was noch fehlt – vorhandene Einträge werden nie gelöscht oder überschrieben.
+        So lassen sich auch Daten aus einem anderen Browser oder Gerät übernehmen.
       </p>
       <div id="history-list"></div>
       <div id="history-detail" class="history-detail" hidden>

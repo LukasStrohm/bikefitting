@@ -141,10 +141,10 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 5. Manuelle Korrektur am UT-/OT-Standbild; dazu Vergleich am selben Standbild: manuell gesetzte Punkte gegenüber full und heavy (Abweichung der Punkte in px/mm und der daraus berechneten Winkel, v. a. Kniebeugung UT, Schulter, Ellbogen) – klärt, welches Modell näher an den Landmarken liegt
 6. ~~Zweites Seitenvideo (andere Körperseite) + Beinvergleich; Frontansicht (optional), Knie-Tracking qualitativ~~ → **zurückgestellt** (siehe „Stand & Erkenntnisse“)
 7. Profile, Speichern, Verlauf (nur gleiches Modell vergleichen, sonst deutlicher Hinweis), Export/Import, Aufnahme-Anleitung, GitHub Pages
-8. Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich
+8. ~~Zweites Pose-Backend (RTMPose Halpe-26) + A/B-Vergleich~~ → **zurückgestellt** (Entscheidung von Lukas: erst eine laufende App, Verbesserungen danach)
 
 ## Stand & Erkenntnisse (nach Meilenstein 5)
-**Erledigt:** Meilenstein 1–5. **Meilenstein 6 zurückgestellt**, weiter mit Meilenstein 7.
+**Erledigt:** Meilenstein 1–5, 7a–7c. **Meilenstein 6 und 8 zurückgestellt**, weiter mit 7d (Aufnahme-Anleitung) und 7e (GitHub Pages).
 
 **Meilenstein 7 – Plan (von Lukas freigegeben):** 7a Speichern + Profile (+ Ablauf-Test zuerst), 7b Verlauf, 7c Export/Import, 7d Aufnahme-Anleitung, 7e GitHub Pages. Festlegungen:
 - **Verlauf-Schwelle** = max(Untergrenze, Bootstrap-Unsicherheit des Medians), Untergrenze vorläufig 3° in config.js – nicht ±5°: die ±5° sind überwiegend Modellversatz und heben sich bei gleichem Modell und Setup auf.
@@ -171,6 +171,14 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 - Dafür speichert `buildFitting` je Metrik die Einzelwerte `values` (je Zyklus bzw. je markiertem Standbild bei ✋, auf 0,1 gerundet).
 - Gespeicherte Texte und Zahlen werden beim Anzeigen escaped bzw. nur als echte Zahlen formatiert (Vorbereitung für Import in 7c: importierte Daten sind fremd).
 - Tests H1–H4 in synthetic.html (Einordnung, Bootstrap vs. Untergrenze, Determinismus, Näherungsformel Standardfehler des Medians, was verglichen werden darf; Gegenprobe: dieselbe Person mit anderer Länge/Startphase → alles „kein messbarer Unterschied“, Differenzen ≠ 0). Ablauf-Test: Einzelwerte gespeichert, Ansehen, Standard-Vergleich, gleiche Person → alles noChange, „Aktuell“ nach Änderung der Intensität, älteres Fitting verändert → grün, Löschen (abbrechen/bestätigen), Neuladen, HTML in gespeichertem Rad wird nicht ausgeführt, 400 px. Gegenproben rot: Bootstrap ignoriert, toward/away vertauscht, kein Standard-Vergleich, Rad nicht escaped, „Aktuell“ fehlt, Tabelle ohne `.table-scroll`.
+
+**7c erledigt – Export/Import (`js/storage.js`, Karte 6):**
+- „Alle Daten exportieren“: Datei `bikefitting-export-JJJJ-MM-TT.json` = `{ app: "bikefitting", storeVersion, exportedAt, profiles, fittings }` (alle Profile, keine Videos), Download über unsichtbaren Link (Blob, nur im Browser). Gesperrt ohne Daten oder bei kaputtem Speicher.
+- „Importieren …“: `parseImport` prüft streng (importierte Daten sind fremd): JSON, Kennung `app`, Version ≤ eigene, Profile (Kennung, Name ≤ 40, eindeutig), Fittings (Kennung eindeutig, Profil in der Datei, Datum, Rad/Änderung-Länge, Modell, Eingaben aus den erlaubten Optionen, genau eine Körperseite, Metriken nur Zahlen/null, Einzelwerte nur Zahlen, Hinweise/Empfehlungstexte nur Text). Fehler → rote Meldung, nichts übernommen. Größer als `storage.importMaxMB` (20) → abgelehnt.
+- `mergeImport` **führt zusammen, ersetzt nie** (von Lukas so gewählt): Profile mit gleichem Namen (ohne Groß/Klein) werden zusammengelegt, Profil-Kennung schon vergeben (anderer Name) → neue Kennung; Fittings mit vorhandener Kennung werden übersprungen („schon vorhanden, nicht überschrieben“). Meldung mit Zahlen (neu / vorhanden / Profile). Zweimal importieren ist harmlos.
+- Tests E1–E3 in synthetic.html (Hin und zurück, zweimal, Zusammenführen, Kennungs-Konflikt, Vorhandenes bleibt, 13 ungültige Dateien). Ablauf-Test: Export (Inhalt = gespeichert, Dateiname), leerer Browser → Import → Liste wieder da, nochmal importieren, kaputte Datei, Neuladen. Gegenproben rot: Duplikate nicht übersprungen, Einzelwerte nicht geprüft, Vorhandenes überschrieben, Export ohne Fittings, Import ohne Prüfung (Testseite hängt → zählt als Fehler).
+
+**Meilenstein 8 zurückgestellt (Entscheidung von Lukas):** erst eine laufende App (M7 komplett inkl. GitHub Pages), Verbesserungen wie RTMPose später.
 
 **Meilenstein 6 zurückgestellt (Entscheidung von Lukas):** zweites Seitenvideo, Beinvergleich und Frontansicht (Knie-Tracking) werden vorerst nicht umgesetzt. Begründung: Die Messunsicherheit (Schwelle für einen Beinvergleich ~3°) ist größer als typische Effekte von Beinlängendifferenzen, und zwei Videos verdoppeln den Aufnahmeaufwand. Ein bereits begonnener Entwurf von Schritt 1 (zwei Videos in der UI, Speicherformat v2) wurde nicht committet und verworfen. Die Abschnitte zu zweitem Video, Beinvergleich (Metrik 6) und Knie-Tracking (Metrik 5) oben bleiben als Beschreibung für später stehen, gelten aber nicht für M7. Das Datenmodell `sideViews: { left, right }` bleibt so, wie es ist (ein Eintrag je Fitting).
 

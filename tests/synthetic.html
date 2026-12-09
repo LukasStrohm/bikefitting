@@ -34,7 +34,7 @@ import { CONFIG, SIDE_METRICS } from "../js/config.js";
 import { processAnalysis, frameRateFromTimes, chooseSampleFps, suggestSlowFactor } from "../js/analysis.js";
 import { computeSideMetrics } from "../js/metrics.js";
 import { compareFittings, bootstrapHalfWidth, seededRandom } from "../js/history.js";
-import { removeFitting } from "../js/storage.js";
+import { removeFitting, exportPayload, parseImport, mergeImport, emptyData as emptyStore } from "../js/storage.js";
 import {
   loadData, saveData, emptyData, addProfile, upsertFitting, fittingsOf, bikesOf, STORE_VERSION,
 } from "../js/storage.js";
@@ -813,6 +813,75 @@ try {
   check("… die Differenzen sind tatsächlich nicht null (echter Test)", "> 0", f2(maxDiff), maxDiff > 0);
   check("removeFitting löscht genau einen Eintrag", "1", removeFitting({ fittings: [{ id: "a" }, { id: "b" }] }, "a").fittings.length,
     removeFitting({ fittings: [{ id: "a" }, { id: "b" }] }, "a").fittings.map((f) => f.id).join() === "b");
+
+  // -------------------------------------------------------------------------
+  // E: Export / Import (storage.js)
+  // -------------------------------------------------------------------------
+  section("E1: Export → Import in leeren Browser");
+  const EXNOW = new Date("2026-03-01T12:00:00.000Z");
+  const exFit = (id, pid, date, knee = 40) => ({ ...entry({ date, metrics: { kneeFlexionUT: metricOf(knee) } }), id, profileId: pid, changesMade: "", savedAt: date });
+  const src = {
+    ...emptyStore(),
+    profiles: [{ id: "p1", name: "Lukas", createdAt: HT1 }, { id: "p2", name: "Papa", createdAt: HT1 }],
+    fittings: [exFit("f1", "p1", HT1), exFit("f2", "p1", HT2, 37), exFit("f3", "p2", HT2)],
+    lastProfileId: "p2",
+  };
+  const fileText = JSON.stringify(exportPayload(src, EXNOW));
+  let imp = parseImport(fileText);
+  check("Exportdatei wird wieder gelesen", "ok", imp.ok ? "ok" : imp.error, imp.ok);
+  let mg = mergeImport(emptyStore(), imp);
+  check("In leeren Speicher: alles übernommen", "2 Profile, 3 Fittings neu",
+    `${mg.stats.profilesNew} Profile, ${mg.stats.fittingsNew} Fittings neu`, mg.stats.profilesNew === 2 && mg.stats.fittingsNew === 3);
+  check("… Inhalte unverändert (gleiches JSON)", "gleich",
+    JSON.stringify(mg.data.fittings) === JSON.stringify(src.fittings) ? "gleich" : "verschieden", JSON.stringify(mg.data.fittings) === JSON.stringify(src.fittings));
+  check("… ein Profil ist gewählt", "p1", mg.data.lastProfileId, mg.data.lastProfileId === "p1");
+  const twice = mergeImport(mg.data, parseImport(fileText));
+  check("Zweimal importieren: keine Duplikate", "0 neu, 3 übersprungen, 3 Fittings",
+    `${twice.stats.fittingsNew} neu, ${twice.stats.fittingsSkipped} übersprungen, ${twice.data.fittings.length} Fittings`,
+    twice.stats.fittingsNew === 0 && twice.stats.fittingsSkipped === 3 && twice.data.fittings.length === 3 && twice.data.profiles.length === 2);
+
+  section("E2: Zusammenführen mit vorhandenen Daten");
+  const mine = {
+    ...emptyStore(),
+    profiles: [{ id: "x1", name: "lukas", createdAt: HT1 }, { id: "p2", name: "Anna", createdAt: HT1 }],
+    fittings: [exFit("f1", "x1", HT1, 50), exFit("m1", "x1", HT2)],
+    lastProfileId: "x1",
+  };
+  const mineBefore = JSON.stringify(mine);
+  mg = mergeImport(mine, parseImport(fileText));
+  check("Gleicher Name (ohne Groß/Klein) → gleiches Profil", "Lukas → x1", mg.data.fittings.find((f) => f.id === "f2")?.profileId,
+    mg.data.fittings.find((f) => f.id === "f2")?.profileId === "x1" && mg.stats.profilesMerged === 1);
+  const papa = mg.data.profiles.find((p) => p.name === "Papa");
+  check("Kennung schon vergeben (anderer Name) → neue Kennung", "≠ p2", papa?.id, papa && papa.id !== "p2" && mg.data.fittings.find((f) => f.id === "f3")?.profileId === papa.id);
+  check("Vorhandenes Fitting mit gleicher Kennung bleibt (nicht überschrieben)", "50,0",
+    f1(mg.data.fittings.find((f) => f.id === "f1").sideViews.left.metrics.kneeFlexionUT.median),
+    mg.data.fittings.filter((f) => f.id === "f1").length === 1 && mg.data.fittings.find((f) => f.id === "f1").sideViews.left.metrics.kneeFlexionUT.median > 49);
+  check("Statistik", "1 Profil neu, 1 zusammengelegt, 2 Fittings neu, 1 übersprungen",
+    `${mg.stats.profilesNew} neu, ${mg.stats.profilesMerged} zusammengelegt, ${mg.stats.fittingsNew} neu, ${mg.stats.fittingsSkipped} übersprungen`,
+    mg.stats.profilesNew === 1 && mg.stats.profilesMerged === 1 && mg.stats.fittingsNew === 2 && mg.stats.fittingsSkipped === 1);
+  check("Vorhandene Daten nicht verändert (neues Objekt)", "unverändert", JSON.stringify(mine) === mineBefore ? "unverändert" : "verändert", JSON.stringify(mine) === mineBefore);
+  check("Gewähltes Profil bleibt", "x1", mg.data.lastProfileId, mg.data.lastProfileId === "x1");
+
+  section("E3: Ungültige Dateien → nichts übernommen");
+  const bad = (name, mutate, pattern) => {
+    const d = JSON.parse(fileText);
+    mutate(d);
+    const r = parseImport(typeof d === "string" ? d : JSON.stringify(d));
+    check(name, `abgelehnt (${pattern})`, r.ok ? "angenommen" : r.error, !r.ok && new RegExp(pattern).test(r.error));
+  };
+  check("Kein JSON", "abgelehnt", parseImport("{kaputt").ok ? "angenommen" : parseImport("{kaputt").error, !parseImport("{kaputt").ok);
+  check("Fremde JSON-Datei (ohne Kennung)", "abgelehnt", parseImport('{"profiles":[],"fittings":[]}').error ?? "angenommen", !parseImport('{"profiles":[],"fittings":[]}').ok);
+  bad("Neuere App-Version", (d) => { d.storeVersion = 99; }, "neueren");
+  bad("Fitting ohne passendes Profil", (d) => { d.fittings[0].profileId = "nix"; }, "keinem Profil");
+  bad("Fitting mit zwei Körperseiten", (d) => { d.fittings[0].sideViews.right = d.fittings[0].sideViews.left; }, "Körperseite");
+  bad("Median als Text", (d) => { d.fittings[0].sideViews.left.metrics.kneeFlexionUT.median = "40"; }, "kneeFlexionUT");
+  bad("Einzelwert als Text", (d) => { d.fittings[0].sideViews.left.metrics.kneeFlexionUT.values[3] = "x"; }, "Einzelwerte");
+  bad("Unbekannte Intensität", (d) => { d.fittings[1].inputs.intensity = "extrem"; }, "Eingaben");
+  bad("Ungültiges Datum", (d) => { d.fittings[0].date = "gestern"; }, "Datum");
+  bad("Rad zu lang", (d) => { d.fittings[0].bike = "x".repeat(CONFIG.storage.bikeNameMax + 1); }, "Rad");
+  bad("Doppelte Fitting-Kennung", (d) => { d.fittings[1].id = d.fittings[0].id; }, "doppelt");
+  bad("Doppelter Profilname", (d) => { d.profiles[1].name = "LUKAS"; }, "doppelt");
+  bad("Empfehlungstext kein Text", (d) => { d.fittings[0].sideViews.left.recommendations = [{ action: { evil: 1 } }]; }, "Empfehlungen");
 } catch (e) {
   check("Test ohne Absturz", "kein Fehler", e.message, false);
   console.error(e);

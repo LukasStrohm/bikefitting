@@ -159,6 +159,7 @@ export const CONFIG = {
   storage: {
     key: "bikefit.data",     // Schlüssel im localStorage (Tests nutzen einen eigenen)
     profileNameMax: 40,      // Zeichen
+    importMaxMB: 20,         // größere Importdateien werden abgelehnt (ein Fitting ≈ 25 KB)
     bikeNameMax: 60,
     changesMax: 500,         // Freitext „Was hast du geändert?“
   },

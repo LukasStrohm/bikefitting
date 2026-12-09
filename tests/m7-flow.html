@@ -266,6 +266,52 @@ try {
     over.length === 0 && win.innerWidth <= 400);
   frameEl.style.width = "";
 
+  // --- 5c. Export / Import (7c) ---
+  let exported = null, downloadName = null;
+  win.URL.createObjectURL = (b) => { exported = b; return "blob:test"; };
+  win.URL.revokeObjectURL = () => {};
+  win.HTMLAnchorElement.prototype.click = function () { downloadName = this.download; };   // kein echter Download
+  $("export-btn").click();
+  const exportText = exported ? await exported.text() : "";
+  const exportData = exportText ? JSON.parse(exportText) : null;
+  const want = `${stored().profiles.length} Profile, ${stored().fittings.length} Fittings`;
+  check("Export: Datei mit allen Profilen und Fittings", want, exportData ? `${exportData.profiles.length} Profile, ${exportData.fittings.length} Fittings` : "keine Datei",
+    exportData && JSON.stringify(exportData.fittings) === JSON.stringify(stored().fittings) && exportData.profiles.length === stored().profiles.length);
+  check("Export: Dateiname mit Datum", "bikefitting-export-JJJJ-MM-TT.json", downloadName, /^bikefitting-export-\d{4}-\d{2}-\d{2}\.json$/.test(downloadName ?? ""));
+  check("Export: Bestätigung", "Exportiert …", $("io-status").textContent.slice(0, 40), shown($("io-status")) && /^Exportiert/.test($("io-status").textContent));
+
+  localStorage.removeItem(KEY);   // „anderer Browser“: leer
+  win = await loadApp();
+  $ = (id) => win.document.getElementById(id);
+  check("Leerer Browser: nichts gespeichert, Export gesperrt", "0 Zeilen, gesperrt",
+    `${historyRows(win).length} Zeilen, ${$("export-btn").disabled ? "gesperrt" : "frei"}`, historyRows(win).length === 0 && $("export-btn").disabled);
+  async function importFile(text, name = "export.json") {
+    $("io-status").hidden = true;
+    const dt = new win.DataTransfer();
+    dt.items.add(new win.File([text], name, { type: "application/json" }));
+    $("import-input").files = dt.files;
+    $("import-input").dispatchEvent(new win.Event("change", { bubbles: true }));
+    await waitFor(() => !$("io-status").hidden, "Import fertig");
+    return $("io-status");
+  }
+  let st = await importFile(exportText);
+  check("Import: Bestätigung", "… Fittings neu …", st.textContent.slice(0, 80), st.classList.contains("ok") && /1 Fitting neu/.test(st.textContent) && /2 Profile neu/.test(st.textContent));
+  check("Import: Profil gewählt, Liste wieder da", "Test, 1 Zeile", `${$("profile-select").selectedOptions[0]?.textContent}, ${historyRows(win).length} Zeile`,
+    $("profile-select").selectedOptions[0]?.textContent === "Test" && historyRows(win).length === 1);
+  check("Import: Daten gleich wie exportiert", "gleich", JSON.stringify(stored().fittings) === JSON.stringify(exportData?.fittings) ? "gleich" : "verschieden",
+    JSON.stringify(stored().fittings) === JSON.stringify(exportData?.fittings) && stored().profiles.length === exportData.profiles.length);
+  st = await importFile(exportText);
+  check("Nochmal importieren: keine Duplikate", "0 neu, 1 schon vorhanden", st.textContent.slice(0, 90),
+    /0 Fittings neu/.test(st.textContent) && /1 schon vorhanden/.test(st.textContent) && stored().fittings.length === 1 && stored().profiles.length === 2);
+  const beforeBad = localStorage.getItem(KEY);
+  st = await importFile("{kaputt", "kaputt.json");
+  check("Kaputte Datei: rote Meldung, nichts geändert", "Fehler, unverändert",
+    `${st.classList.contains("error") ? "Fehler" : st.className}, ${localStorage.getItem(KEY) === beforeBad ? "unverändert" : "geändert"}`,
+    st.classList.contains("error") && localStorage.getItem(KEY) === beforeBad);
+  win = await loadApp();
+  $ = (id) => win.document.getElementById(id);
+  check("Nach Neuladen: importierte Daten bleiben", "1 Zeile", `${historyRows(win).length} Zeilen`, historyRows(win).length === 1);
+
   // --- 6. Beschädigte Daten: nicht überschreiben ---
   localStorage.setItem(KEY, "{kaputt");
   win = await loadApp();
