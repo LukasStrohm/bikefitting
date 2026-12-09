@@ -38,7 +38,6 @@ async function measure(width) {
   d.getElementById("manual-summary").innerHTML = wide("manual-table", 8);
   d.getElementById("recommendations").innerHTML = `<li class="rec now"><h3><span>1. Sattelhöhe</span><span class="badge">Jetzt ändern</span></h3>
     <dl><dt>Kniebeugung am UT</dt><dd>✋ 44,3° manuell (IQR 1,2°, 8 markierte Standbilder; Modell 43,3°)</dd><dt>Quelle</dt><dd>Millour et al. 2019 (Review); Ferrer-Roca et al.</dd></dl></li>`;
-  d.getElementById("fitting-json").textContent = JSON.stringify({ a: "x".repeat(300) });
   await new Promise((r) => setTimeout(r, 100));
   await chartChecks(width, d);
   if (width < 600) longVideoChecks(d);

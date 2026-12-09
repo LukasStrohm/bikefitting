@@ -140,8 +140,11 @@ try {
   check("Vor der Analyse: Speichern gesperrt", "gesperrt", $("save-btn").disabled ? "gesperrt" : "frei", $("save-btn").disabled);
   chooseVideo(win, blob);
   await analyze(win, "Analyse 1");
-  const shownKnee = JSON.parse($("fitting-json").textContent || "null")?.sideViews.left?.metrics.kneeFlexionUT.median;
-  check("Fitting nach der Analyse vorhanden", "Kniebeugung > 0", shownKnee, shownKnee > 0);
+  // Angezeigter Wert in der Metrik-Tabelle (Karte 3), z. B. „37,4°“
+  const kneeCell = [...$("metrics-table").querySelectorAll("tr")].find((tr) => /Kniebeugung am UT/.test(tr.cells[0]?.textContent ?? ""))?.cells[1].textContent ?? "";
+  const shownKnee = Number(kneeCell.replace(/[^\d,.-]/g, "").replace(",", "."));
+  check("Kniebeugung nach der Analyse angezeigt", "> 0", kneeCell, shownKnee > 0);
+  check("Keine JSON-Vorschau mehr in Karte 5", "keine", $("fitting-json") ? "vorhanden" : "keine", !$("fitting-json") && !/Fitting-Daten \(Vorschau\)/.test($("assess-card").textContent));
   setValue(win, "changes-input", "Sattel 5 mm tiefer");
   check("Nach der Analyse: Speichern frei", "frei", $("save-btn").disabled ? "gesperrt" : "frei", !$("save-btn").disabled);
   $("save-btn").click();

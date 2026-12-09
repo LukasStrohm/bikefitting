@@ -1058,7 +1058,6 @@ function renderAssessment() {
     </li>`;
   }).join("");
 
-  $("fitting-json").textContent = fitting ? JSON.stringify(fitting, null, 2) : "";
 }
 
 // Fitting-Daten dieses Videos (Datenmodell siehe CLAUDE.md „Speichern & Vergleich“).

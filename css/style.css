@@ -277,7 +277,6 @@ input[type="file"], select { max-width: 100%; }
   .rec dt { margin-top: 0.2rem; }
 }
 
-.fitting-preview pre { background: #f4f5f7; padding: 0.6rem; border-radius: 6px; font-size: 0.8rem; max-height: 20rem; overflow: auto; }
 
 /* Speichern (Karte 5) und gespeicherte Fittings (Karte 6) */
 .save-box { margin-top: 1rem; padding-top: 0.6rem; border-top: 1px solid #e3e5e8; }
