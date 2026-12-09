@@ -3,7 +3,8 @@
 <head><meta charset="UTF-8"><title>Test läuft …</title>
 <style>iframe { width: 1000px; height: 700px; border: 1px solid #ccc; }</style></head>
 <body>
-<!-- Ablauf-Test der echten App (Meilenstein 7): Video → Analyse → Speichern → Neuladen → gespeicherte Fittings.
+<!-- Ablauf-Test der echten App (Meilenstein 7): Video → Analyse → Speichern → Neuladen → gespeicherte Fittings
+     → Ansehen, Vergleichen, Löschen (Verlauf, 7b).
      Echtes WebM-Video, nur im Speicher erzeugt (fixtures/webm.js); Replay-Backend mit synthetischen Landmarken
      (fixtures/synthetic-person.js) statt MediaPipe, kein Download. „Neuladen“ = App in einem neuen iframe,
      localStorage bleibt (eigener Testschlüssel, im Test-Chrome-Profil). Ausführen: bash tests/run.sh -->
@@ -185,6 +186,85 @@ try {
   win.Storage.prototype.setItem = origSet;
   check("Speicher voll: rote Meldung", "… voll …", $("storage-error").textContent.slice(0, 60), shown($("storage-error")) && /voll/.test($("storage-error").textContent));
   check("Speicher voll: Daten unverändert", "unverändert", localStorage.getItem(KEY) === before ? "unverändert" : "geändert", localStorage.getItem(KEY) === before);
+
+  // --- 5b. Verlauf (7b): ansehen, vergleichen, aktuell, löschen ---
+  const fit = () => stored().fittings;
+  const kv = fit()[0].sideViews.left.metrics.kneeFlexionUT;
+  check("Gespeichert: Einzelwerte je Zyklus (für die Bootstrap-Schwelle)", `${kv.n} Werte`, `${kv.values?.length} Werte`, kv.values?.length === kv.n && kv.n > 2);
+  const verdicts = () => [...win.document.querySelectorAll("#compare-table tbody tr")].map((tr) => tr.dataset.verdict);
+  const openRow = (k) => historyRows(win)[k].querySelector("button[data-open]").click();
+  check("Detail: zu Beginn geschlossen", "versteckt", shown($("history-detail")) ? "sichtbar" : "versteckt", !shown($("history-detail")));
+  openRow(0);   // neuestes Fitting
+  const newestId = fit().sort((a, b) => b.date.localeCompare(a.date))[0].id;
+  const olderId = fit().find((f) => f.id !== newestId).id;
+  check("„Ansehen“ öffnet die Detailansicht", "sichtbar, Testrad", `${shown($("history-detail")) ? "sichtbar" : "versteckt"}, ${/Testrad/.test($("history-detail").textContent) ? "Testrad" : "–"}`,
+    shown($("history-detail")) && /Testrad/.test($("history-detail").textContent));
+  check("Detail: Hinweis „Nur zum Ansehen“", "Hinweis", /Nur zum Ansehen/.test($("history-detail").textContent) ? "Hinweis" : "fehlt", /Nur zum Ansehen/.test($("history-detail").textContent));
+  check("Vergleich: Standard = vorheriges Fitting (gleiches Rad, gleiche Seite)", olderId, $("compare-select").value, $("compare-select").value === olderId);
+  let v = verdicts();
+  check("Gleiche Person, gleiches Video: alles „kein messbarer Unterschied“", "alle noChange", v.join(", "),
+    v.length > 0 && v.every((x) => x === "noChange" || x === "missing") && v.includes("noChange"));
+  check("Vergleich: Hinweis „gleiches Aufnahme-Setup“", "Hinweis", /Aufnahme-Setup/.test($("history-detail").textContent) ? "Hinweis" : "fehlt", /Aufnahme-Setup/.test($("history-detail").textContent));
+  check("Ohne Änderung: keine Option „Aktuell“", "keine", [...$("compare-select").options].some((o) => o.value === "current") ? "vorhanden" : "keine",
+    ![...$("compare-select").options].some((o) => o.value === "current"));
+  setValue(win, "intensity-select", "brisk");   // Bewertung ändert sich, noch nicht gespeichert
+  check("Nach Änderung (Intensität): Option „Aktuell (nicht gespeichert)“", "vorhanden", [...$("compare-select").options].some((o) => o.value === "current") ? "vorhanden" : "keine",
+    [...$("compare-select").options].some((o) => o.value === "current" && /Aktuell/.test(o.textContent)));
+  setValue(win, "compare-select", "current");
+  check("Vergleich mit „Aktuell“: Hinweis auf andere Intensität", "Hinweis", /Intensität unterschiedlich/.test($("history-detail").textContent) ? "Hinweis" : "fehlt",
+    /Intensität unterschiedlich/.test($("history-detail").textContent));
+  setValue(win, "intensity-select", "easy");
+  $("detail-close").click();
+  check("„Schließen“ blendet die Detailansicht aus", "versteckt", shown($("history-detail")) ? "sichtbar" : "versteckt", !shown($("history-detail")));
+
+  // Älteres Fitting gezielt verändern (Sattel war damals weiter weg vom Zielbereich) -> grün „zum Bereich hin“
+  {
+    const d = stored();
+    const nk = d.fittings.find((f) => f.id === newestId).sideViews.left.metrics.kneeFlexionUT.median;
+    const shift = nk < 33 ? -8 : nk > 43 ? 8 : 15;
+    const old = d.fittings.find((f) => f.id === olderId).sideViews.left.metrics.kneeFlexionUT;
+    old.median += shift;
+    old.values = old.values.map((x) => x + shift);
+    localStorage.setItem(KEY, JSON.stringify(d));
+  }
+  win = await loadApp();
+  $ = (id) => win.document.getElementById(id);
+  openRow(0);
+  const kneeRow = win.document.querySelector('#compare-table tbody tr[data-key="kneeFlexionUT"]');
+  check("Kniebeugung näher am Zielbereich als damals → grün „zum Zielbereich hin“", "toward", kneeRow?.dataset.verdict,
+    kneeRow?.dataset.verdict === "toward" && kneeRow.classList.contains("toward"));
+  win.confirm = () => false;
+  $("detail-delete").click();
+  check("Löschen abgebrochen: nichts gelöscht", "2", fit().length, fit().length === 2);
+  win.confirm = () => true;
+  $("detail-delete").click();
+  check("Löschen bestätigt: genau dieses Fitting gelöscht", olderId, fit().map((f) => f.id).join(), fit().length === 1 && fit()[0].id === olderId);
+  check("… Detail zu, Liste 1 Zeile", "versteckt, 1", `${shown($("history-detail")) ? "sichtbar" : "versteckt"}, ${historyRows(win).length}`,
+    !shown($("history-detail")) && historyRows(win).length === 1);
+  win = await loadApp();
+  $ = (id) => win.document.getElementById(id);
+  check("Nach Neuladen: gelöschtes Fitting bleibt weg", "1 Zeile", `${historyRows(win).length} Zeilen`, historyRows(win).length === 1);
+  openRow(0);
+  check("Einziges Fitting: kein Vergleichspartner → „kein Vergleich“", "", $("compare-select").value, $("compare-select").value === "" && verdicts().length === 0);
+  const evil = stored();
+  evil.fittings[0].bike = '<img src=x onerror="window.__xss=1">';
+  localStorage.setItem(KEY, JSON.stringify(evil));
+  win = await loadApp();
+  $ = (id) => win.document.getElementById(id);
+  openRow(0);
+  check("Gespeicherte Texte werden nicht als HTML ausgeführt", "kein <img>", $("history-detail").querySelector("img") ? "<img>" : "kein <img>",
+    !$("history-detail").querySelector("img") && !win.document.querySelector("#history-list img"));
+  // Handy-Breite: nichts in der Detailansicht ragt über die Karte (Tabellen scrollen in .table-scroll)
+  frameEl.style.width = "400px";
+  await new Promise((r) => setTimeout(r, 100));
+  const cardR = $("history-card").getBoundingClientRect();
+  const over = [...$("history-detail").querySelectorAll("*")]
+    .filter((el) => !el.closest(".table-scroll") || el.classList.contains("table-scroll"))
+    .filter((el) => el.getBoundingClientRect().right > cardR.right + 0.5 && el.checkVisibility())
+    .map((el) => el.id || el.tagName.toLowerCase());
+  check("400 px: Detailansicht bleibt in der Karte", "nichts ragt heraus", over.join(", ") || "nichts ragt heraus",
+    over.length === 0 && win.innerWidth <= 400);
+  frameEl.style.width = "";
 
   // --- 6. Beschädigte Daten: nicht überschreiben ---
   localStorage.setItem(KEY, "{kaputt");

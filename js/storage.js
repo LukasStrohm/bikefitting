@@ -81,6 +81,9 @@ export function upsertFitting(data, fitting, meta, now) {
   return { ...data, fittings: [...others, entry], lastProfileId: meta.profileId };
 }
 
+// Fitting löschen (neues Datenobjekt)
+export const removeFitting = (data, id) => ({ ...data, fittings: data.fittings.filter((f) => f.id !== id) });
+
 // Fittings eines Profils, neuestes zuerst
 export const fittingsOf = (data, profileId) =>
   data.fittings.filter((f) => f.profileId === profileId).sort((a, b) => b.date.localeCompare(a.date));

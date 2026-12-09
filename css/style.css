@@ -277,3 +277,19 @@ input[type="file"], select { max-width: 100%; }
 .save-box { margin-top: 1rem; padding-top: 0.6rem; border-top: 1px solid #e3e5e8; }
 .save-box textarea { width: 100%; box-sizing: border-box; font: inherit; }
 #history-list tr[aria-current="true"] td { background: #eef4ff; }
+#history-list tr.is-open td { background: #fff8e1; }
+
+/* Verlauf: Detailansicht und Vergleich (Karte 6) */
+.history-detail { margin-top: 1rem; padding-top: 0.6rem; border-top: 1px solid #e3e5e8; }
+.history-detail h4 { font-size: 0.95rem; margin: 1rem 0 0.3rem; }
+.history-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.1rem 0.8rem; margin: 0.3rem 0; font-size: 0.9rem; }
+.history-detail dt { color: #555; }
+.compare-box select { max-width: 100%; }
+.verdict { white-space: nowrap; }
+tr.toward td.verdict { color: #1e6b34; font-weight: 600; }   /* zum Zielbereich hin: grün */
+tr.away td.verdict   { color: #b35c00; font-weight: 600; }   /* weg vom Zielbereich: orange */
+tr.noChange td, tr.missing td { color: #777; }
+@media (max-width: 600px) {
+  .history-detail dl { grid-template-columns: 1fr; }
+  .history-detail dt { margin-top: 0.2rem; }
+}

@@ -1,7 +1,7 @@
 // UI und Ablauf: Video laden, Live-Vorschau, Frame-für-Frame-Analyse, Qualität, Modellvergleich,
 // manuelle Korrektur, Bewertung + Empfehlungen
 import {
-  CONFIG, SKELETON_SIDE, POINT_LABELS, EVIDENCE, SIDE_METRICS, TARGETS, MANUAL_LANDMARKS, MANUAL_ANGLES,
+  CONFIG, SKELETON_SIDE, POINT_LABELS, EVIDENCE, SIDE_METRICS, TARGETS, MANUAL_LANDMARKS, MANUAL_ANGLES, AREAS,
 } from "./config.js";
 import { createPoseDetector, SIDES, KEYPOINT_NAMES } from "./pose.js";
 import { analyzeVideo, processAnalysis, measureFrameRate, chooseSampleFps, seekTo } from "./analysis.js";
@@ -15,7 +15,9 @@ import {
 import { createMarkerEditor } from "./marker.js";
 import {
   browserStorage, loadData, saveData, emptyData, addProfile, selectProfile, upsertFitting, fittingsOf, bikesOf, newId,
+  removeFitting,
 } from "./storage.js";
+import { compareFittings, sideOf } from "./history.js";
 
 const $ = (id) => document.getElementById(id);
 const fileInput = $("side-video-input");
@@ -373,33 +375,210 @@ saveBtn.addEventListener("click", () => {
   renderSave();
 });
 
-// Karte 6: gespeicherte Fittings des gewählten Profils (Vergleich folgt in 7b)
+// Karte 6: gespeicherte Fittings des gewählten Profils; „Ansehen“ öffnet die Detailansicht
+let openId = null;          // geöffnetes Fitting (Detailansicht)
+let compareChoice = null;   // gewählter Vergleich: null = Standard, "" = keiner, "current" oder id
+// Zahl aus gespeicherten Daten formatieren (nur echte Zahlen, sonst „–“)
+const numSafe = (x, d = 1) => (typeof x === "number" && Number.isFinite(x) ? num(x, d) : "–");
+
 function renderHistory() {
   const el = $("history-list");
   const pid = currentProfileId();
   if (!pid) {
     el.innerHTML = `<p class="hint">${saved.profiles.length ? "Kein Profil gewählt." : "Noch kein Profil angelegt (Karte 1)."}</p>`;
+    renderDetail();
     return;
   }
   const list = fittingsOf(saved, pid);
   if (!list.length) {
     el.innerHTML = `<p class="hint">Noch keine Fittings für dieses Profil gespeichert.</p>`;
+    renderDetail();
     return;
   }
   const rows = list.map((f) => {
-    const side = f.sideViews.left ? "left" : "right";
+    const side = sideOf(f);
     const k = f.sideViews[side]?.metrics.kneeFlexionUT;
-    const knee = k?.median == null ? "–" : `${k.source === "manual" ? "✋ " : ""}${num(k.median, 1)}°`;
-    return `<tr${f.id === session.id ? ' aria-current="true"' : ""}><td>${dateText(f.date)}</td><td>${escapeHtml(f.bike || "–")}</td>` +
+    const knee = k?.median == null ? "–" : `${k.source === "manual" ? "✋ " : ""}${numSafe(k.median)}°`;
+    const attrs = (f.id === session.id ? ' aria-current="true"' : "") + (f.id === openId ? ' class="is-open"' : "");
+    return `<tr${attrs}><td>${dateText(f.date)}</td><td>${escapeHtml(f.bike || "–")}</td>` +
       `<td>${SIDE_SHORT[side]}</td><td>${escapeHtml(f.model.variant ?? f.model.model)}</td><td class="num">${knee}</td>` +
-      `<td class="note">${escapeHtml(f.changesMade || "–")}</td></tr>`;
+      `<td class="note">${escapeHtml(f.changesMade || "–")}</td>` +
+      `<td><button type="button" class="small-btn" data-open="${escapeHtml(f.id)}">Ansehen</button></td></tr>`;
   }).join("");
   el.innerHTML = `
     <div class="table-scroll"><table>
-      <thead><tr><th>Datum</th><th>Rad</th><th>Seite</th><th>Modell</th><th>Kniebeugung UT</th><th>Geändert seit davor</th></tr></thead>
+      <thead><tr><th>Datum</th><th>Rad</th><th>Seite</th><th>Modell</th><th>Kniebeugung UT</th><th>Geändert seit davor</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`;
+  renderDetail();
 }
+
+$("history-list").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button[data-open]");
+  if (!btn) return;
+  openId = btn.dataset.open;
+  compareChoice = null;     // Standard-Vergleich für das neu geöffnete Fitting
+  renderHistory();
+  $("history-detail").scrollIntoView?.({ block: "nearest" });
+});
+
+// Aktuelles (noch nicht oder geändert gespeichertes) Fitting als Vergleichspartner
+function currentPseudo() {
+  if (!fitting || (session.id && sigOf(fitting) === session.sig)) return null;
+  return { ...fitting, id: "current", bike: bikeInput.value };
+}
+
+// Standard-Vergleich: das letzte ältere Fitting mit gleichem Rad und gleicher Seite
+function defaultCompare(open, list) {
+  const bike = (f) => String(f.bike ?? "").trim().toLowerCase();
+  const prev = list
+    .filter((f) => f.id !== open.id && f.date < open.date && sideOf(f) === sideOf(open) && bike(f) === bike(open))
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+  return prev?.id ?? "";
+}
+
+// Detailansicht: gespeicherte Werte von damals (nur ansehen) + Vergleich + Löschen
+function renderDetail() {
+  const box = $("history-detail");
+  const list = currentProfileId() ? fittingsOf(saved, currentProfileId()) : [];
+  const open = list.find((f) => f.id === openId);
+  box.hidden = !open;
+  if (!open) { openId = null; return; }
+
+  const view = open.sideViews[sideOf(open)];
+  const inp = open.inputs ?? {};
+  const optText = (by) => escapeHtml(IN[by].options[inp[by]] ?? "–");
+  const ts = view.timeScale?.factor;
+  const info = [
+    ["Rad", escapeHtml(open.bike || "–")],
+    ["Ausgewertete Körperseite", `${BODY_SIDE_LABEL[sideOf(open)]} (kameranah)`],
+    ["Modell", escapeHtml(`${open.model?.model ?? "–"} (${open.model?.backend ?? "–"})`)],
+    ["Kurbellänge", `${numSafe(inp.crankLengthMm, 1)} mm`],
+    ["Ziel · Intensität", `${optText("goal")} · ${optText("intensity")}`],
+    ["Zyklen · Trittfrequenz", `${numSafe(view.cycles, 0)} · ${numSafe(view.cadenceRpm, 0)} U/min`],
+    ["Zeitlupe", ts === 1 ? "Echtzeit" : `${numSafe(ts, 0)}×`],
+    ["Manuell korrigiert", view.manuallyCorrected ? "✋ ja" : "nein"],
+    ["Geändert seit davor", escapeHtml(open.changesMade || "–")],
+    ["Gespeichert", open.savedAt ? dateText(open.savedAt) : "–"],
+  ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+
+  const mRows = SIDE_METRICS.map((def) => {
+    const v = view.metrics?.[def.key] ?? {};
+    const d = def.unit === "mm" ? 0 : 1;
+    const fmt = (x) => (typeof x === "number" ? `${numSafe(x, d)} ${def.unit}`.replace(" °", "°") : "–");
+    const e = view.evaluation?.[def.key];
+    const ev = EVIDENCE[def.evidence];
+    return `<tr><td>${def.label}</td><td class="num">${v.source === "manual" ? "✋ " : ""}${fmt(v.median)}</td>` +
+      `<td class="num">${fmt(v.iqr)}</td><td class="num">${numSafe(v.n, 0)}</td>` +
+      `<td class="rating ${e && RATING_LABEL[e.level] ? e.level : ""}">${e ? RATING_LABEL[e.level] ?? "–" : "–"}</td>` +
+      `<td class="evidence">${ev.icon} ${ev.label}</td></tr>`;
+  }).join("");
+
+  const areaLabel = (k) => AREAS.find((a) => a.key === k)?.label ?? "–";
+  const recs = (view.recommendations ?? []).map((r) => {
+    const mm = r.mm && typeof r.mm.totalMm === "number"
+      ? ` (gesamt ${numSafe(r.mm.totalMm, 0)} mm, erster Schritt ${numSafe(r.mm.stepMm, 0)} mm, ± ${numSafe(r.mm.uncertaintyMm, 0)} mm)` : "";
+    return `<li><strong>${areaLabel(r.area)}</strong> – ${STATUS_LABEL[r.status] ?? "–"}` +
+      `${r.action ? `: ${escapeHtml(r.action)}${mm}` : ""}</li>`;
+  }).join("");
+  const warns = (view.warnings ?? []).map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+
+  $("detail-body").innerHTML = `
+    <h3>Fitting vom ${dateText(open.date)}</h3>
+    <p class="msg info">Nur zum Ansehen: die gespeicherten Werte von damals – nichts wird neu berechnet.</p>
+    <dl>${info}</dl>
+    <h4>Metriken (Median über die Zyklen)</h4>
+    <div class="table-scroll"><table>
+      <thead><tr><th>Metrik</th><th>Median</th><th>IQR</th><th>n</th><th>Bewertung damals</th><th>Evidenz</th></tr></thead>
+      <tbody>${mRows}</tbody>
+    </table></div>
+    <h4>Empfehlungen damals</h4>
+    ${recs ? `<ul>${recs}</ul>` : `<p class="hint">Keine.</p>`}
+    ${warns ? `<h4>Hinweise zur Aufnahme</h4><ul>${warns}</ul>` : ""}`;
+
+  // Vergleichspartner: aktuelles Fitting (falls ungespeichert/geändert) und die anderen Fittings des Profils
+  const cur = currentPseudo();
+  const others = list.filter((f) => f.id !== open.id);
+  const sel = $("compare-select");
+  const label = (f) => `${dateText(f.date)} · ${f.bike || "–"} · ${SIDE_SHORT[sideOf(f)]} · ${f.model?.variant ?? f.model?.model ?? "–"}`;
+  sel.replaceChildren(
+    new Option(others.length || cur ? "– kein Vergleich –" : "– kein anderes Fitting –", ""),
+    ...(cur ? [new Option("Aktuell (nicht gespeichert)", "current")] : []),
+    ...others.map((f) => new Option(label(f), f.id)),
+  );
+  const valid = new Set([...sel.options].map((o) => o.value));
+  sel.value = compareChoice != null && valid.has(compareChoice) ? compareChoice : defaultCompare(open, list);
+  renderCompare(open, sel.value === "current" ? cur : others.find((f) => f.id === sel.value));
+}
+
+const VERDICT_LABEL = {
+  toward: "zum Zielbereich hin",
+  away: "weg vom Zielbereich",
+  inRange: "beide im Bereich",
+  noChange: "kein messbarer Unterschied",
+  missing: "nicht messbar",
+};
+const THRESHOLD_SOURCE = {
+  floor: "Untergrenze (Streuung kleiner)",
+  bootstrap: "aus der Streuung (Bootstrap, 95 %)",
+  floorOnly: "nur Untergrenze (Einzelwerte fehlen)",
+};
+
+function renderCompare(open, other) {
+  const out = $("compare-result");
+  if (!other) { out.innerHTML = ""; return; }
+  const H = CONFIG.history;
+  const c = compareFittings(open, other, H);
+  if (!c.ok) { out.innerHTML = `<p class="msg info">${escapeHtml(c.reason)}</p>`; return; }
+  const when = (f) => (f.id === "current" ? "aktuell (nicht gespeichert)" : dateText(f.date));
+  const rows = c.rows.map((r) => {
+    const d = r.unit === "mm" ? 0 : 1;
+    const fmt = (x) => (typeof x === "number" ? `${numSafe(x, d)} ${r.unit}`.replace(" °", "°") : "–");
+    const val = (m) => (m?.source === "manual" ? "✋ " : "") + fmt(m?.median);
+    const diff = typeof r.diff === "number" ? `${r.diff > 0 ? "+" : r.diff < 0 ? "−" : "±"}${fmt(Math.abs(r.diff))}` : "–";
+    const verdict = r.verdict === "changed"
+      ? (TARGETS[r.key] ? "verändert (anderes Modell, ohne Wertung)" : "verändert (nur Info)")
+      : VERDICT_LABEL[r.verdict];
+    const thr = r.threshold == null ? "–" : `± ${fmt(r.threshold)}`;
+    return `<tr class="${r.verdict}" data-key="${r.key}" data-verdict="${r.verdict}"><td>${r.label}</td>` +
+      `<td class="num">${val(r.a)}</td><td class="num">${val(r.b)}</td><td class="num">${diff}</td>` +
+      `<td class="num" title="${THRESHOLD_SOURCE[r.thresholdSource] ?? ""}">${thr}</td><td class="verdict">${verdict}</td></tr>`;
+  }).join("");
+  const notes = c.notes.map((n) => `<p class="msg ${n.level === "warn" ? "warn" : "info"}">${escapeHtml(n.text)}</p>`).join("");
+  out.innerHTML = `
+    <p class="status">Damals: ${when(c.older)} · Jetzt: ${when(c.newer)}</p>
+    ${notes}
+    <div class="table-scroll"><table class="compare-table" id="compare-table">
+      <thead><tr><th>Metrik</th><th>Damals</th><th>Jetzt</th><th>Differenz</th><th>Schwelle</th><th>Einordnung</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    <details class="small"><summary>Wie wird verglichen?</summary>
+      <p>Eine Differenz zählt nur, wenn sie größer ist als die Schwelle = größerer Wert aus Untergrenze
+      (${num(H.floorDeg, 0)}° bzw. ${num(H.floorMm, 0)} mm) und der Unsicherheit des Medians aus der Streuung der Zyklen
+      (Bootstrap, ${num(H.confidence * 100, 0)} %). Die ± ${num(CONFIG.assessment.uncertaintyDeg, 0)}° der Bewertung sind
+      überwiegend Modellversatz und heben sich bei gleichem Modell und Setup auf.
+      Grün = näher am Zielbereich, orange = weiter weg; liegen beide Werte im Bereich: „beide im Bereich“.
+      Bewertet wird mit dem Zielbereich des neueren Fittings. Metriken ohne Zielbereich (⚪) werden nicht gewertet.</p>
+    </details>
+    <p class="msg info">Vergleiche sind nur bei gleichem Aufnahme-Setup aussagekräftig (Kamera-Abstand, -Höhe und -Winkel,
+      gleiche Intensität beim Filmen).</p>`;
+}
+
+$("compare-select").addEventListener("change", () => { compareChoice = $("compare-select").value; renderDetail(); });
+$("detail-close").addEventListener("click", () => { openId = null; renderHistory(); });
+bikeInput.addEventListener("input", () => { if (openId) renderDetail(); });
+
+$("detail-delete").addEventListener("click", () => {
+  const f = saved.fittings.find((x) => x.id === openId);
+  if (!f || !storageOk) return;
+  if (!window.confirm(`Fitting vom ${dateText(f.date)} (${f.bike || "ohne Rad"}) löschen? Das lässt sich nicht rückgängig machen.`)) return;
+  if (!commit(removeFitting(saved, f.id))) return;
+  if (session.id === f.id) session = { id: null, sig: null, savedAt: null };   // aktuelles Video kann neu gespeichert werden
+  openId = null;
+  renderBikes();
+  renderHistory();
+  renderSave();
+});
 
 // Gespeicherte Daten beim Start laden
 {
@@ -588,6 +767,7 @@ function updateProcessing() {
   fitting = processed.timeScale.pending ? null : buildFitting();
   renderResults();
   renderSave();
+  renderDetail();     // Option „Aktuell (nicht gespeichert)“ im Vergleich aktualisieren
   drawAnalyzedAt(video.currentTime);
 }
 
@@ -810,14 +990,17 @@ function renderAssessment() {
 }
 
 // Fitting-Daten dieses Videos (Datenmodell siehe CLAUDE.md „Speichern & Vergleich“).
-// Noch nicht gespeichert – Speichern, Profile und Verlauf folgen in Meilenstein 7.
+// Wird über „Fitting speichern“ im Browser gespeichert (storage.js).
 function buildFitting() {
   const p = processed, m = metrics, A = assessment;
   const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
   const values = {};
   for (const { key } of SIDE_METRICS) {
     const v = metricsEff.values[key];
-    values[key] = { median: r1(v.median), q1: r1(v.q1), q3: r1(v.q3), iqr: r1(v.iqr), n: v.n, source: v.source ?? "model" };
+    // Einzelwerte (je Zyklus bzw. je markiertem Standbild) – für die Bootstrap-Schwelle im Verlauf
+    const single = v.source === "manual" ? manualValues[key].values : m.cycles.map((c) => c.values[key]);
+    values[key] = { median: r1(v.median), q1: r1(v.q1), q3: r1(v.q3), iqr: r1(v.iqr), n: v.n, source: v.source ?? "model",
+      values: single.filter((x) => x != null).map(r1) };
     if (v.source === "manual") values[key].model = { median: r1(v.model.median), iqr: r1(v.model.iqr), n: v.model.n };
   }
   const view = {

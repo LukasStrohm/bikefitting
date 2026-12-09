@@ -163,6 +163,17 @@ export const CONFIG = {
     changesMax: 500,         // Freitext „Was hast du geändert?“
   },
 
+  // Verlauf: Vergleich zweier Fittings (Meilenstein 7b)
+  // Schwelle je Metrik = max(Untergrenze, Bootstrap-Unsicherheit der Differenz der Mediane).
+  // Nicht ±5°: die ±5° sind überwiegend Modellversatz und heben sich bei gleichem Modell und Setup auf.
+  history: {
+    floorDeg: 3,             // vorläufig (Wiederholungsmessung steht aus)
+    floorMm: 5,              // vorläufig, für mm-Metriken (Knie vor/hinter dem Knöchel)
+    bootstrapRuns: 2000,     // Anzahl Wiederholungen
+    bootstrapSeed: 12345,    // fester Startwert -> gleiche Daten ergeben immer dieselbe Schwelle
+    confidence: 0.95,        // Bereich der Differenz, Schwelle = halbe Breite
+  },
+
   overlay: {
     // Punkte mit geringerer confidence werden (in der Rohansicht) nicht gezeichnet
     minConfidence: 0.5,

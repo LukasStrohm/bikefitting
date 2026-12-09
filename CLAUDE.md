@@ -51,9 +51,10 @@ js/manual.js         Manuelle Korrektur: Standbilder wählen, Winkel, Vergleich 
 js/marker.js         Standbild-Editor (Zoom, Verschieben, Punkte setzen/ziehen, Pfeiltasten)
 js/recommend.js      Bewertung + Empfehlungen mit Evidenz-Label
 js/storage.js        Speichern, Historie, Export/Import
+js/history.js        Verlauf: zwei Fittings vergleichen (Schwelle mit Bootstrap, Einordnung zum Zielbereich)
 js/config.js         ALLE Zielbereiche, Quellen, Labels, Schwellen (zentral)
 tests/synthetic.html Synthetischer Test der Pipeline (Live Server öffnen, grün/rot pro Prüfung)
-tests/m7-flow.html   Ablauf-Test der echten App (Video → Analyse → Speichern → Neuladen → Liste), mit tests/app-frame.html
+tests/m7-flow.html   Ablauf-Test der echten App (Video → Analyse → Speichern → Neuladen → Liste → Ansehen/Vergleichen/Löschen), mit tests/app-frame.html
 tests/fixtures/      webm.js (Testvideo nur im Speicher), synthetic-person.js (Landmarken für das Replay-Backend)
 .gitignore           Videos (*.mp4, *.mov, *.webm …) und Arbeitsordner (scratchpad/) nie ins Repo
 ```
@@ -162,6 +163,14 @@ Reihenfolge der Empfehlungen: Sattelhöhe → Sattelversatz → Reach/Drop.
 - Gelernt: Unit-Tests der Module reichen nicht – ein Fehler in app.js (übrig gebliebene globale Variable) fiel im verworfenen M6-Entwurf erst im Browser auf. Headless-Chrome mit `--virtual-time-budget`: Kodieren/Dekodieren läuft echt in anderen Threads, die virtuelle Zeit springt sonst davon → Testseiten mit echtem Video bremsen sie mit einem Timer, der je Tick kurz echt rechnet (Zählschleife). `--timeout` statt virtueller Zeit hilft nicht (DOM wird beim Laden ausgegeben).
 - Gelernt (Browser-Test von Lukas): `.row { display: flex }` war stärker als das `hidden`-Attribut → Zeile „Neues Profil“ blieb sichtbar. Fix: globale Regel `[hidden] { display: none !important; }` in style.css. Tests prüfen Sichtbarkeit mit `el.checkVisibility()`, nicht nur `el.hidden` (Test war vorher rot).
 - Unit-Tests P1–P3 in synthetic.html (nachgebauter Speicher: leer, beschädigt, fremd, neuere Version, gesperrt, voll, Profile, Ersetzen, Sortierung, Räder).
+
+**7b erledigt – Verlauf (`js/history.js`, Karte 6):**
+- Jedes gespeicherte Fitting hat „Ansehen“ → Detailansicht (nur ansehen, nichts wird neu berechnet): Rad, Körperseite, Modell, Eingaben, Zyklen, Zeitlupe, manuell ja/nein, Änderung; Metriken mit Bewertung von damals, Empfehlungen (mit mm), Hinweise zur Aufnahme. „Schließen“, „Dieses Fitting löschen“ (mit Rückfrage `confirm`; ist es der Eintrag der laufenden Sitzung, kann das aktuelle Video wieder neu gespeichert werden).
+- „Vergleichen mit“: kein Vergleich / „Aktuell (nicht gespeichert)“ (nur wenn ein Fitting da ist, das noch nicht oder geändert gespeichert ist; Rad = Eingabefeld) / alle anderen Fittings des Profils. Standard = letztes älteres Fitting mit gleichem Rad (ohne Groß/Klein, Leerzeichen) und gleicher Seite.
+- `compareFittings(x, y, CONFIG.history)`: Reihenfolge egal (älteres = damals). Andere Seite oder anderes Rad → kein Vergleich (Grund). Je Metrik Schwelle = max(Untergrenze, Bootstrap-Halbbreite 95 % der Mediandifferenz); Untergrenze `history.floorDeg` 3° bzw. `floorMm` 5 mm (beide vorläufig). Bootstrap mit festem Startwert (mulberry32, `bootstrapSeed`) → gleiche Daten, gleiche Schwelle. Einordnung: `noChange` (≤ Schwelle), `toward`/`away` (Abstand zum Zielbereich des **neueren** Fittings kleiner/größer), `inRange` (beide im Bereich), `changed` (Metrik ohne Zielbereich oder anderes Modell → ohne Farbe), `missing`. Hinweise: anderes Modell (gelb), anderes Ziel/Intensität, nur Untergrenze (ältere Fittings ohne Einzelwerte), manuell gegen Modell.
+- Dafür speichert `buildFitting` je Metrik die Einzelwerte `values` (je Zyklus bzw. je markiertem Standbild bei ✋, auf 0,1 gerundet).
+- Gespeicherte Texte und Zahlen werden beim Anzeigen escaped bzw. nur als echte Zahlen formatiert (Vorbereitung für Import in 7c: importierte Daten sind fremd).
+- Tests H1–H4 in synthetic.html (Einordnung, Bootstrap vs. Untergrenze, Determinismus, Näherungsformel Standardfehler des Medians, was verglichen werden darf; Gegenprobe: dieselbe Person mit anderer Länge/Startphase → alles „kein messbarer Unterschied“, Differenzen ≠ 0). Ablauf-Test: Einzelwerte gespeichert, Ansehen, Standard-Vergleich, gleiche Person → alles noChange, „Aktuell“ nach Änderung der Intensität, älteres Fitting verändert → grün, Löschen (abbrechen/bestätigen), Neuladen, HTML in gespeichertem Rad wird nicht ausgeführt, 400 px. Gegenproben rot: Bootstrap ignoriert, toward/away vertauscht, kein Standard-Vergleich, Rad nicht escaped, „Aktuell“ fehlt, Tabelle ohne `.table-scroll`.
 
 **Meilenstein 6 zurückgestellt (Entscheidung von Lukas):** zweites Seitenvideo, Beinvergleich und Frontansicht (Knie-Tracking) werden vorerst nicht umgesetzt. Begründung: Die Messunsicherheit (Schwelle für einen Beinvergleich ~3°) ist größer als typische Effekte von Beinlängendifferenzen, und zwei Videos verdoppeln den Aufnahmeaufwand. Ein bereits begonnener Entwurf von Schritt 1 (zwei Videos in der UI, Speicherformat v2) wurde nicht committet und verworfen. Die Abschnitte zu zweitem Video, Beinvergleich (Metrik 6) und Knie-Tracking (Metrik 5) oben bleiben als Beschreibung für später stehen, gelten aber nicht für M7. Das Datenmodell `sideViews: { left, right }` bleibt so, wie es ist (ein Eintrag je Fitting).
 

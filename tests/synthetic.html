@@ -33,6 +33,8 @@
 import { CONFIG, SIDE_METRICS } from "../js/config.js";
 import { processAnalysis, frameRateFromTimes, chooseSampleFps, suggestSlowFactor } from "../js/analysis.js";
 import { computeSideMetrics } from "../js/metrics.js";
+import { compareFittings, bootstrapHalfWidth, seededRandom } from "../js/history.js";
+import { removeFitting } from "../js/storage.js";
 import {
   loadData, saveData, emptyData, addProfile, upsertFitting, fittingsOf, bikesOf, STORE_VERSION,
 } from "../js/storage.js";
@@ -715,6 +717,102 @@ try {
   check("Gespeichertes Fitting trägt Änderung und Zeitpunkt", "Sattel 5 mm tiefer, 2026-03-01…",
     `${pd.fittings.find((f) => f.id === "B").changesMade}, ${pd.fittings.find((f) => f.id === "B").savedAt}`,
     pd.fittings.find((f) => f.id === "B").changesMade === "Sattel 5 mm tiefer" && pd.fittings.find((f) => f.id === "B").savedAt === NOW.toISOString());
+
+  // -------------------------------------------------------------------------
+  // H: Verlauf – zwei Fittings vergleichen (history.js)
+  // -------------------------------------------------------------------------
+  const HC = CONFIG.history;
+  // Werte um einen Median mit kleiner (±0,5°) oder großer Streuung, 20 Zyklen
+  const spread = (m, w, n = 20) => Array.from({ length: n }, (_, k) => m + w * Math.sin(k * 2.399));
+  const metricOf = (m, w = 0.5, source = "model", withValues = true) => {
+    const values = spread(m, w);
+    const sorted = [...values].sort((a, b) => a - b);
+    return { median: sorted[9] / 2 + sorted[10] / 2, n: values.length, source, ...(withValues ? { values } : {}) };
+  };
+  // Gespeichertes Fitting mit wählbaren Werten (nur die Metriken, die der Test braucht; andere fehlen)
+  function entry({ date, bike = "Rad A", side = "left", model = "pose_landmarker_heavy", metrics = {}, inputs = { goal: "sport", intensity: "easy", crankLengthMm: 170 } }) {
+    const view = { metrics };
+    return { date, bike, model: { backend: "mediapipe", model }, inputs, sideViews: { left: side === "left" ? view : null, right: side === "right" ? view : null } };
+  }
+  const rowOf = (c, key) => c.rows.find((r) => r.key === key);
+  const HT1 = "2026-01-01T10:00:00.000Z", HT2 = "2026-02-01T10:00:00.000Z";
+  const cmpKnee = (a, b, extra = {}) => compareFittings(
+    entry({ date: HT1, metrics: { kneeFlexionUT: a }, ...extra.older }), entry({ date: HT2, metrics: { kneeFlexionUT: b }, ...extra.newer }), HC);
+
+  section("H1: Einordnung Kniebeugung (Zielbereich locker 33–43°), Untergrenze 3°");
+  let c = cmpKnee(metricOf(47), metricOf(41));
+  check("47° → 41°: zum Zielbereich hin (grün)", "toward", rowOf(c, "kneeFlexionUT").verdict, rowOf(c, "kneeFlexionUT").verdict === "toward");
+  c = cmpKnee(metricOf(40), metricOf(46));
+  check("40° → 46°: weg vom Zielbereich (orange)", "away", rowOf(c, "kneeFlexionUT").verdict, rowOf(c, "kneeFlexionUT").verdict === "away");
+  c = cmpKnee(metricOf(34), metricOf(41));
+  check("34° → 41°: beide im Bereich → neutral", "inRange", rowOf(c, "kneeFlexionUT").verdict, rowOf(c, "kneeFlexionUT").verdict === "inRange");
+  c = cmpKnee(metricOf(46), metricOf(43.5));
+  check("46° → 43,5° (2,5° < 3°): kein messbarer Unterschied", "noChange", rowOf(c, "kneeFlexionUT").verdict, rowOf(c, "kneeFlexionUT").verdict === "noChange");
+  check("… Schwelle = Untergrenze 3° (Streuung klein)", "3,0, floor", `${f1(rowOf(c, "kneeFlexionUT").threshold)}, ${rowOf(c, "kneeFlexionUT").thresholdSource}`,
+    rowOf(c, "kneeFlexionUT").threshold === 3 && rowOf(c, "kneeFlexionUT").thresholdSource === "floor");
+  c = cmpKnee(metricOf(47), metricOf(43.5));
+  check("47° → 43,5° (3,5° > 3°): messbar, zum Bereich hin", "toward", rowOf(c, "kneeFlexionUT").verdict, rowOf(c, "kneeFlexionUT").verdict === "toward");
+  c = cmpKnee(metricOf(41), metricOf(47));
+  check("Reihenfolge egal (älteres = damals)", "away, damals 41", `${rowOf(compareFittings(entry({ date: HT2, metrics: { kneeFlexionUT: metricOf(47) } }), entry({ date: HT1, metrics: { kneeFlexionUT: metricOf(41) } }), HC), "kneeFlexionUT").verdict}, damals ${f1(c.older.sideViews.left.metrics.kneeFlexionUT.median)}`,
+    rowOf(compareFittings(entry({ date: HT2, metrics: { kneeFlexionUT: metricOf(47) } }), entry({ date: HT1, metrics: { kneeFlexionUT: metricOf(41) } }), HC), "kneeFlexionUT").verdict === "away");
+
+  section("H2: Bootstrap-Schwelle");
+  c = cmpKnee(metricOf(47, 8), metricOf(43, 8));
+  const rb = rowOf(c, "kneeFlexionUT");
+  check("Große Streuung (±8°): Schwelle aus Bootstrap > 3°", "> 3, bootstrap", `${f1(rb.threshold)}, ${rb.thresholdSource}`, rb.threshold > 3 && rb.thresholdSource === "bootstrap");
+  check("… dann ist 4° Differenz kein messbarer Unterschied", "noChange", rb.verdict, rb.verdict === "noChange");
+  const again = rowOf(cmpKnee(metricOf(47, 8), metricOf(43, 8)), "kneeFlexionUT").threshold;
+  check("Gleiche Daten → gleiche Schwelle (fester Startwert)", f2(rb.threshold), f2(again), again === rb.threshold);
+  // Unabhängige Kontrolle: Standardfehler des Medians ≈ 1,2533·σ/√n, Differenz zweier → ·√2; 95 % → ·1,96
+  const sd = (xs) => { const m = xs.reduce((s, x) => s + x, 0) / xs.length; return Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1)); };
+  const approx = 1.96 * Math.SQRT2 * 1.2533 * sd(spread(0, 8)) / Math.sqrt(20);
+  check("Bootstrap-Schwelle in der Größenordnung der Näherungsformel", `≈ ${f1(approx)} (± 50 %)`, f1(rb.threshold), rb.threshold > approx * 0.5 && rb.threshold < approx * 1.5);
+  check("Zu wenige Werte → kein Bootstrap", "null", bootstrapHalfWidth([1], [2, 3], HC), bootstrapHalfWidth([1], [2, 3], { runs: 100, seed: 1, confidence: 0.95 }) === null);
+  const r1x = seededRandom(7), r2x = seededRandom(7);
+  check("Zufallszahlen mit gleichem Startwert gleich", "gleich", [r1x(), r1x()].join() === [r2x(), r2x()].join() ? "gleich" : "verschieden", [r1x(), r1x()].join() === [r2x(), r2x()].join());
+  c = cmpKnee(metricOf(47, 0.5, "model", false), metricOf(41));
+  check("Älteres Fitting ohne Einzelwerte → nur Untergrenze, Hinweis", "floorOnly, Hinweis",
+    `${rowOf(c, "kneeFlexionUT").thresholdSource}, ${c.notes.some((n) => /Einzelwerte/.test(n.text)) ? "Hinweis" : "–"}`,
+    rowOf(c, "kneeFlexionUT").thresholdSource === "floorOnly" && rowOf(c, "kneeFlexionUT").threshold === 3 && c.notes.some((n) => /Einzelwerte/.test(n.text)));
+
+  section("H3: Was verglichen werden darf");
+  c = cmpKnee(metricOf(47), metricOf(41), { newer: { model: "pose_landmarker_full" } });
+  check("Anderes Modell: gelber Hinweis, keine Farbe", "warn, changed",
+    `${c.notes.find((n) => /Modell/.test(n.text))?.level}, ${rowOf(c, "kneeFlexionUT").verdict}`,
+    c.ok && !c.sameModel && c.notes.some((n) => n.level === "warn" && /Modell/.test(n.text)) && rowOf(c, "kneeFlexionUT").verdict === "changed");
+  c = cmpKnee(metricOf(47), metricOf(41), { newer: { side: "right" } });
+  check("Andere Körperseite → kein Vergleich", "kein Vergleich", c.ok ? "verglichen" : c.reason, !c.ok && /Körperseite/.test(c.reason));
+  c = cmpKnee(metricOf(47), metricOf(41), { newer: { bike: "Rad B" } });
+  check("Anderes Rad → kein Vergleich", "kein Vergleich", c.ok ? "verglichen" : c.reason, !c.ok && /Rad/.test(c.reason));
+  c = cmpKnee(metricOf(47), metricOf(41), { newer: { bike: " rad a " } });
+  check("Rad mit anderer Schreibweise = gleiches Rad", "verglichen", c.ok ? "verglichen" : c.reason, c.ok);
+  c = cmpKnee(metricOf(47), metricOf(41, 0.5, "manual"));
+  check("Manuell gegen Modell → Hinweis", "Hinweis", c.notes.some((n) => /manuell/.test(n.text)) ? "Hinweis" : "–", c.notes.some((n) => /manuell/.test(n.text)) && rowOf(c, "kneeFlexionUT").sourceMismatch);
+  c = cmpKnee(metricOf(36), metricOf(41), { newer: { inputs: { goal: "sport", intensity: "brisk" } } });
+  check("Intensität verschieden → Zielbereich des neueren (zügig 30–40°), Hinweis", "away, Hinweis",
+    `${rowOf(c, "kneeFlexionUT").verdict}, ${c.notes.some((n) => /Intensität/.test(n.text)) ? "Hinweis" : "–"}`,
+    rowOf(c, "kneeFlexionUT").verdict === "away" && c.notes.some((n) => /Intensität/.test(n.text)));
+  c = compareFittings(entry({ date: HT1, metrics: { shoulderAngle: metricOf(90) } }), entry({ date: HT2, metrics: { shoulderAngle: metricOf(96) } }), HC);
+  check("Metrik ohne Zielbereich (⚪): nur „verändert“, keine Farbe", "changed", rowOf(c, "shoulderAngle").verdict, rowOf(c, "shoulderAngle").verdict === "changed");
+  c = compareFittings(entry({ date: HT1, metrics: { kneeOverAnkle: metricOf(10) } }), entry({ date: HT2, metrics: { kneeOverAnkle: metricOf(14) } }), HC);
+  check("mm-Metrik: Untergrenze 5 mm (4 mm → kein Unterschied)", "noChange, 5", `${rowOf(c, "kneeOverAnkle").verdict}, ${rowOf(c, "kneeOverAnkle").threshold}`,
+    rowOf(c, "kneeOverAnkle").verdict === "noChange" && rowOf(c, "kneeOverAnkle").threshold === HC.floorMm);
+  check("Fehlender Wert → „missing“", "missing", rowOf(c, "kneeFlexionUT").verdict, rowOf(c, "kneeFlexionUT").verdict === "missing");
+
+  section("H4: Gegenprobe – dieselbe Person zweimal gefilmt → kein messbarer Unterschied");
+  // Zwei „Aufnahmen“: anderer Start der Kurbel und andere Länge -> andere Frames je Zyklus
+  const runA = run(makeAnalysis(20, (t) => t)), runB = run(makeAnalysis(17, (t) => t + 0.137));
+  const asEntry = (R, date) => entry({ date, metrics: Object.fromEntries(SIDE_METRICS.map(({ key }) => {
+    const values = R.m.cycles.map((cy) => cy.values[key]).filter((v) => v != null);
+    return [key, { median: R.m.values[key].median, n: values.length, values, source: "model" }];
+  })) });
+  c = compareFittings(asEntry(runA, HT1), asEntry(runB, HT2), HC);
+  const changedRows = c.rows.filter((r) => r.verdict !== "noChange").map((r) => `${r.key} (${f2(r.diff)})`);
+  check("Alle Metriken „kein messbarer Unterschied“", "alle", changedRows.length ? changedRows.join(", ") : "alle", c.ok && changedRows.length === 0);
+  const maxDiff = Math.max(...c.rows.map((r) => Math.abs(r.diff)));
+  check("… die Differenzen sind tatsächlich nicht null (echter Test)", "> 0", f2(maxDiff), maxDiff > 0);
+  check("removeFitting löscht genau einen Eintrag", "1", removeFitting({ fittings: [{ id: "a" }, { id: "b" }] }, "a").fittings.length,
+    removeFitting({ fittings: [{ id: "a" }, { id: "b" }] }, "a").fittings.map((f) => f.id).join() === "b");
 } catch (e) {
   check("Test ohne Absturz", "kein Fehler", e.message, false);
   console.error(e);
