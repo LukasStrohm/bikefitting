@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="de">
+<head><meta charset="UTF-8"><title>Test läuft …</title>
+<style>iframe { width: 1000px; height: 700px; border: 1px solid #ccc; }</style></head>
+<body>
+<!-- Ablauf-Test der echten App (Meilenstein 7): Video → Analyse → Speichern → Neuladen → gespeicherte Fittings.
+     Echtes WebM-Video, nur im Speicher erzeugt (fixtures/webm.js); Replay-Backend mit synthetischen Landmarken
+     (fixtures/synthetic-person.js) statt MediaPipe, kein Download. „Neuladen“ = App in einem neuen iframe,
+     localStorage bleibt (eigener Testschlüssel, im Test-Chrome-Profil). Ausführen: bash tests/run.sh -->
+<table><tbody id="results"></tbody></table>
+<div id="frames"></div>
+<script type="module">
+import { makeWebmVideo } from "./fixtures/webm.js";
+import { syntheticPose } from "./fixtures/synthetic-person.js";
+
+const results = [];
+const check = (name, expected, actual, ok) => results.push({ name, expected, actual, ok: !!ok });
+const errors = [];
+const KEY = "bikefit.test-m7";
+
+// Headless-Chrome läuft mit virtueller Zeit (run.sh). Kodieren/Dekodieren des Videos läuft echt in anderen
+// Threads; jeder Timer-Tick rechnet daher kurz echt (Zählschleife), damit die virtuelle Zeit nicht davonläuft.
+let alive = true, sink = 0;
+(function tick() { for (let k = 0; k < 3e6; k++) sink += k % 7; if (alive) setTimeout(tick, 4); })();
+
+async function waitFor(cond, what, maxTicks = 1500) {
+  for (let k = 0; k < maxTicks; k++) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`Zeitüberschreitung: ${what}`);
+}
+
+const W = 700, H = 500, FPS = 30, SECONDS = 6;
+const stored = () => JSON.parse(localStorage.getItem(KEY) ?? "null");
+
+// App in einem neuen iframe starten (= Seite neu laden); Konfiguration für den Test vorher setzen
+let frameEl = null;
+async function loadApp() {
+  frameEl?.remove();
+  let win = null;
+  window.__appTestSetup = {
+    configure(CONFIG) {
+      CONFIG.pose.backend = "replay";
+      CONFIG.pose.replay = { poseAt: (video, ms) => syntheticPose(ms / 1000, { scale: W / 1400 }) };
+      CONFIG.storage.key = KEY;
+    },
+  };
+  window.__onAppReady = (w) => { win = w; };
+  frameEl = document.createElement("iframe");
+  frameEl.src = "app-frame.html";
+  document.getElementById("frames").append(frameEl);
+  await waitFor(() => win, "App geladen");
+  win.addEventListener("error", (e) => errors.push(e.message));
+  win.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason?.message ?? e.reason)));
+  return win;
+}
+
+function chooseVideo(win, blob) {
+  const dt = new win.DataTransfer();
+  dt.items.add(new win.File([blob], "test.webm", { type: "video/webm" }));
+  const input = win.document.getElementById("side-video-input");
+  input.files = dt.files;
+  input.dispatchEvent(new win.Event("change", { bubbles: true }));
+}
+
+async function analyze(win, label) {
+  const $ = (id) => win.document.getElementById(id);
+  await waitFor(() => !$("analyze-btn").disabled, `${label}: Analyse-Button frei`);
+  $("status").textContent = "";
+  $("analyze-btn").click();
+  await waitFor(() => /Analyse fertig|Fehler|abgebrochen/.test($("status").textContent), `${label}: Analyse fertig`, 6000);
+  check(`${label}: Analyse ohne Fehler`, "Analyse fertig …", $("status").textContent.slice(0, 70), /^Analyse fertig/.test($("status").textContent));
+}
+
+const setValue = (win, id, value) => {
+  const el = win.document.getElementById(id);
+  el.value = value;
+  el.dispatchEvent(new win.Event("input", { bubbles: true }));
+  el.dispatchEvent(new win.Event("change", { bubbles: true }));
+};
+// Wirklich sichtbar? (berücksichtigt CSS, nicht nur das hidden-Attribut)
+const shown = (el) => !!el && el.checkVisibility();
+const historyRows = (win) => [...win.document.querySelectorAll("#history-list tbody tr")];
+
+try {
+  localStorage.removeItem(KEY);
+  const blob = await makeWebmVideo({
+    seconds: SECONDS, fps: FPS, width: W, height: H,
+    draw: (ctx, i) => { ctx.fillStyle = "#533"; ctx.fillRect(0, 0, W, H); ctx.fillStyle = `hsl(${i * 6} 60% 60%)`; ctx.fillRect(20, 20, 60, 60); },
+  });
+
+  // --- 1. Start ohne Daten: Profil anlegen ---
+  let win = await loadApp();
+  let $ = (id) => win.document.getElementById(id);
+  check("Start: Hinweis „nur in diesem Browser“ sichtbar", "Hinweis", /nur in diesem Browser/.test($("history-card").textContent) ? "Hinweis" : "fehlt",
+    /nur in diesem Browser/.test($("history-card").textContent) && shown($("history-card")));
+  check("Start: noch kein Fitting gespeichert", "0 Zeilen", `${historyRows(win).length} Zeilen`, historyRows(win).length === 0);
+  check("Start: Feld für neues Profil sichtbar", "sichtbar", shown($("profile-new")) ? "sichtbar" : "versteckt", shown($("profile-new")));
+  setValue(win, "profile-name", "Test");
+  $("profile-add").click();
+  check("Profil „Test“ angelegt und gewählt", "Test", $("profile-select").selectedOptions[0]?.textContent, $("profile-select").selectedOptions[0]?.textContent === "Test");
+  check("Nach dem Anlegen: Feld für neues Profil ausgeblendet", "versteckt", shown($("profile-new")) ? "sichtbar" : "versteckt", !shown($("profile-new")));
+  check("Ohne Fehler: keine rote Speicher-Meldung", "versteckt", shown($("storage-error")) ? "sichtbar" : "versteckt", !shown($("storage-error")));
+  setValue(win, "bike-input", "Testrad");
+
+  // --- 2. Analyse und Speichern ---
+  check("Vor der Analyse: Speichern gesperrt", "gesperrt", $("save-btn").disabled ? "gesperrt" : "frei", $("save-btn").disabled);
+  chooseVideo(win, blob);
+  await analyze(win, "Analyse 1");
+  const shownKnee = JSON.parse($("fitting-json").textContent || "null")?.sideViews.left?.metrics.kneeFlexionUT.median;
+  check("Fitting nach der Analyse vorhanden", "Kniebeugung > 0", shownKnee, shownKnee > 0);
+  setValue(win, "changes-input", "Sattel 5 mm tiefer");
+  check("Nach der Analyse: Speichern frei", "frei", $("save-btn").disabled ? "gesperrt" : "frei", !$("save-btn").disabled);
+  $("save-btn").click();
+  let data = stored();
+  const e1 = data?.fittings?.[0];
+  check("Gespeichert: 1 Fitting im localStorage", "1", data?.fittings?.length, data?.fittings?.length === 1);
+  check("… mit Profil, Rad und Änderung", "Test / Testrad / Sattel 5 mm tiefer",
+    `${data?.profiles.find((p) => p.id === e1?.profileId)?.name} / ${e1?.bike} / ${e1?.changesMade}`,
+    data?.profiles.find((p) => p.id === e1?.profileId)?.name === "Test" && e1?.bike === "Testrad" && e1?.changesMade === "Sattel 5 mm tiefer");
+  check("… gleiche Werte wie angezeigt", shownKnee, e1?.sideViews.left.metrics.kneeFlexionUT.median, e1?.sideViews.left.metrics.kneeFlexionUT.median === shownKnee);
+  const rawText = localStorage.getItem(KEY) ?? "";
+  check("… keine Videodaten, keine Rohdaten (nur Kennzahlen)", "kein blob:, kein raw, < 100 KB",
+    `${rawText.includes("blob:") ? "blob:" : "–"}, ${/"raw"\s*:/.test(rawText) ? "raw" : "–"}, ${Math.round(rawText.length / 1024)} KB`,
+    !rawText.includes("blob:") && !/"raw"\s*:/.test(rawText) && rawText.length < 100_000);
+  check("Bestätigung nach dem Speichern", "Gespeichert …", $("save-status").textContent.slice(0, 50), /^Gespeichert/.test($("save-status").textContent));
+  check("Liste zeigt das Fitting", "1 Zeile", `${historyRows(win).length} Zeilen`, historyRows(win).length === 1);
+  $("save-btn").click();   // nochmal speichern = denselben Eintrag aktualisieren
+  check("Nochmal speichern ersetzt den Eintrag (kein Duplikat)", "1", stored()?.fittings.length, stored()?.fittings.length === 1);
+
+  // --- 3. Neuladen ---
+  win = await loadApp();
+  $ = (id) => win.document.getElementById(id);
+  check("Nach Neuladen: Profil „Test“ wieder gewählt", "Test", $("profile-select").selectedOptions[0]?.textContent, $("profile-select").selectedOptions[0]?.textContent === "Test");
+  const rows = historyRows(win);
+  check("Nach Neuladen: gespeichertes Fitting in der Liste", "1 Zeile mit Testrad", `${rows.length} Zeilen: ${rows[0]?.textContent.replace(/\s+/g, " ").trim()}`,
+    rows.length === 1 && rows[0].textContent.includes("Testrad"));
+  const kneeText = shownKnee.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  check("… mit der gespeicherten Kniebeugung", `${kneeText}°`, rows[0]?.textContent.includes(`${kneeText}°`) ? `${kneeText}°` : rows[0]?.textContent, rows[0]?.textContent.includes(`${kneeText}°`));
+  check("Nach Neuladen: Feld für neues Profil ausgeblendet", "versteckt", shown($("profile-new")) ? "sichtbar" : "versteckt", !shown($("profile-new")));
+  check("Rad-Vorschlag „Testrad“", "Testrad", [...$("bike-list").options].map((o) => o.value).join(", "),
+    [...$("bike-list").options].some((o) => o.value === "Testrad"));
+  check("Ohne Video: Speichern gesperrt", "gesperrt", $("save-btn").disabled ? "gesperrt" : "frei", $("save-btn").disabled);
+
+  // --- 4. Zweites Fitting (neue Sitzung = neuer Eintrag) ---
+  setValue(win, "bike-input", "Testrad");
+  chooseVideo(win, blob);
+  await analyze(win, "Analyse 2");
+  $("save-btn").click();
+  check("Zweites Fitting = neuer Eintrag", "2", stored()?.fittings.length, stored()?.fittings.length === 2);
+  check("Liste: 2 Zeilen", "2", historyRows(win).length, historyRows(win).length === 2);
+
+  // --- 5. Speicher voll: Fehlermeldung, nichts verändert ---
+  const before = localStorage.getItem(KEY);
+  const origSet = win.Storage.prototype.setItem;
+  win.Storage.prototype.setItem = function () { throw new win.DOMException("voll", "QuotaExceededError"); };
+  setValue(win, "changes-input", "anderer Text");
+  $("save-btn").click();
+  win.Storage.prototype.setItem = origSet;
+  check("Speicher voll: rote Meldung", "… voll …", $("storage-error").textContent.slice(0, 60), shown($("storage-error")) && /voll/.test($("storage-error").textContent));
+  check("Speicher voll: Daten unverändert", "unverändert", localStorage.getItem(KEY) === before ? "unverändert" : "geändert", localStorage.getItem(KEY) === before);
+
+  // --- 6. Beschädigte Daten: nicht überschreiben ---
+  localStorage.setItem(KEY, "{kaputt");
+  win = await loadApp();
+  $ = (id) => win.document.getElementById(id);
+  check("Beschädigte Daten: rote Meldung", "… beschädigt …", $("storage-error").textContent.slice(0, 60), shown($("storage-error")) && /beschädigt/.test($("storage-error").textContent));
+  chooseVideo(win, blob);
+  await analyze(win, "Analyse 3");
+  check("Beschädigte Daten: Speichern gesperrt", "gesperrt", $("save-btn").disabled ? "gesperrt" : "frei", $("save-btn").disabled);
+  check("Beschädigte Daten bleiben erhalten", "{kaputt", localStorage.getItem(KEY), localStorage.getItem(KEY) === "{kaputt");
+
+  check("Keine Fehler in der App", "keine", errors.join("; ") || "keine", errors.length === 0);
+} catch (e) {
+  check("ohne Absturz", "kein Fehler", e.message, false);
+}
+alive = false;
+localStorage.removeItem(KEY);
+
+const tb = document.getElementById("results");
+for (const r of results) {
+  const tr = document.createElement("tr");
+  tr.className = r.ok ? "pass" : "fail";
+  for (const t of [r.name, r.expected, r.actual]) { const td = document.createElement("td"); td.textContent = String(t); tr.append(td); }
+  tb.append(tr);
+}
+const ok = results.filter((r) => r.ok).length;
+document.title = `${ok === results.length ? "PASS" : "FAIL"} ${ok}/${results.length} – M7 Ablauf`;
+</script>
+</body>
+</html>

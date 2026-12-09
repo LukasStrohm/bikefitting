@@ -43,6 +43,26 @@
         <select id="model-select"></select>
       </p>
       <fieldset class="inputs">
+        <legend>Profil und Rad</legend>
+        <p class="row">
+          <label for="profile-select">Profil:</label>
+          <select id="profile-select"></select>
+        </p>
+        <p class="row" id="profile-new" hidden>
+          <label for="profile-name">Neues Profil:</label>
+          <input type="text" id="profile-name" placeholder="z. B. Lukas" autocomplete="off">
+          <button type="button" id="profile-add" class="small-btn">Anlegen</button>
+          <span id="profile-error" class="field-error" role="alert" hidden></span>
+        </p>
+        <p class="row">
+          <label for="bike-input">Rad:</label>
+          <input type="text" id="bike-input" list="bike-list" placeholder="z. B. Rennrad blau" autocomplete="off">
+          <datalist id="bike-list"></datalist>
+        </p>
+        <p class="hint small">Profil und Rad gehören zum gespeicherten Fitting (Karte 5) und ordnen den Verlauf (Karte 6).</p>
+      </fieldset>
+      <div id="storage-error" class="msg error" role="alert" hidden></div>
+      <fieldset class="inputs">
         <legend>Angaben zum Fitting</legend>
         <p class="row">
           <label for="crank-input">Kurbellänge:</label>
@@ -238,13 +258,32 @@
       <p id="assess-inputs" class="status"></p>
       <div id="assess-blocked"></div>
       <ol id="recommendations" class="recommendations"></ol>
+      <div class="save-box">
+        <h3>Fitting speichern</h3>
+        <p><label for="changes-input">Was hast du seit dem letzten Fitting geändert? (optional)</label></p>
+        <textarea id="changes-input" rows="2" placeholder="z. B. Sattel 5 mm tiefer"></textarea>
+        <div class="controls">
+          <button type="button" id="save-btn" disabled>Fitting speichern</button>
+        </div>
+        <p id="save-status" class="status" role="status"></p>
+        <p class="hint small">Gespeichert werden nur Eingaben, Kennzahlen, Bewertung und manuell gesetzte Punkte (Koordinaten) – keine Videos, keine Bilder.</p>
+      </div>
       <details class="fitting-preview">
         <summary>Fitting-Daten (Vorschau)</summary>
         <p class="hint small">
-          Diese Daten werden später (Meilenstein 7) gespeichert und mit dem nächsten Fitting verglichen. Keine Videos.
+          Genau diese Daten speichert „Fitting speichern“ (dazu Profil, Rad und deine Änderungen). Keine Videos.
         </p>
         <pre id="fitting-json"></pre>
       </details>
+    </section>
+
+    <section class="card" id="history-card">
+      <h2>6. Gespeicherte Fittings</h2>
+      <p class="msg info">
+        Die Daten liegen <strong>nur in diesem Browser</strong> auf diesem Gerät. Browserdaten löschen, ein anderer Browser
+        oder ein anderes Gerät – dann sind sie nicht da. Bitte regelmäßig exportieren (Export kommt im nächsten Schritt).
+      </p>
+      <div id="history-list"></div>
     </section>
   </main>
 

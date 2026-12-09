@@ -33,6 +33,9 @@
 import { CONFIG, SIDE_METRICS } from "../js/config.js";
 import { processAnalysis, frameRateFromTimes, chooseSampleFps, suggestSlowFactor } from "../js/analysis.js";
 import { computeSideMetrics } from "../js/metrics.js";
+import {
+  loadData, saveData, emptyData, addProfile, upsertFitting, fittingsOf, bikesOf, STORE_VERSION,
+} from "../js/storage.js";
 import { assess } from "../js/recommend.js";
 import {
   frameAngles, selectFrames, frameAtTime, compareFrame, summarizeComparison, summarizeRepeatability,
@@ -655,6 +658,63 @@ try {
     T3.mEff.manualApplied.join(", ") === expApplied);
   check("Rücken manuell exakt", `${EXACT.back}`, f6(T3.A.evaluations.backAngle.value), near(T3.A.evaluations.backAngle.value, EXACT.back, 1e-9));
   check("Original-Metriken unverändert", "model", L1.m.values.kneeFlexionUT.source ?? "model", L1.m.values.kneeFlexionUT.source === undefined);
+
+  // -------------------------------------------------------------------------
+  // P: Speichern (storage.js) mit nachgebautem localStorage
+  // -------------------------------------------------------------------------
+  const fakeStorage = (init = {}, { full = false } = {}) => {
+    const m = { ...init };
+    return {
+      m,
+      getItem: (k) => (k in m ? m[k] : null),
+      setItem: (k, v) => { if (full) { const e = new Error("voll"); e.name = "QuotaExceededError"; throw e; } m[k] = String(v); },
+    };
+  };
+  const SKEY = "test";
+  const NOW = new Date("2026-03-01T10:00:00.000Z");
+  const fit = (date, bike, knee) => ({ date, model: { model: "pose_landmarker_heavy" }, sideViews: { left: { metrics: { kneeFlexionUT: { median: knee } } }, right: null }, changesMade: "" });
+
+  section("P1: Laden – leer, beschädigt, fremdes Format, neuere Version, gesperrter Speicher");
+  const l0 = loadData(fakeStorage(), SKEY);
+  check("Nichts gespeichert → leere Daten", "ok, 0 Profile", `${l0.ok}, ${l0.data?.profiles.length} Profile`, l0.ok && l0.data.profiles.length === 0 && l0.data.storeVersion === STORE_VERSION);
+  const lBad = loadData(fakeStorage({ [SKEY]: "{kaputt" }), SKEY);
+  check("Kein JSON → Fehler, nicht überschreiben", "Fehler „beschädigt“", lBad.ok ? "ok" : lBad.error, !lBad.ok && /beschädigt/.test(lBad.error));
+  const lOther = loadData(fakeStorage({ [SKEY]: JSON.stringify({ foo: 1 }) }), SKEY);
+  check("Fremdes Format → Fehler", "Fehler", lOther.ok ? "ok" : "Fehler", !lOther.ok);
+  const lNew = loadData(fakeStorage({ [SKEY]: JSON.stringify({ ...emptyData(), storeVersion: STORE_VERSION + 1 }) }), SKEY);
+  check("Neuere Version → Fehler", "Fehler „neueren“", lNew.ok ? "ok" : lNew.error, !lNew.ok && /neueren/.test(lNew.error));
+  check("Kein Speicher (privates Fenster) → Fehler", "Fehler", loadData(null, SKEY).ok ? "ok" : "Fehler", !loadData(null, SKEY).ok);
+
+  section("P2: Schreiben und Profile");
+  const st = fakeStorage();
+  const a1 = addProfile(emptyData(), "  Lukas ", NOW);
+  check("Profil angelegt (Leerzeichen entfernt) und gewählt", "Lukas, gewählt", `${a1.profile?.name}, ${a1.data?.lastProfileId === a1.profile?.id ? "gewählt" : "nicht gewählt"}`,
+    a1.profile?.name === "Lukas" && a1.data.lastProfileId === a1.profile.id);
+  check("Gleicher Name (andere Schreibweise) → abgelehnt", "Fehler", addProfile(a1.data, "lukas", NOW).error ?? "angelegt", !!addProfile(a1.data, "lukas", NOW).error);
+  check("Leerer Name → abgelehnt", "Fehler", addProfile(a1.data, "  ", NOW).error ?? "angelegt", !!addProfile(a1.data, "  ", NOW).error);
+  check("Zu langer Name → abgelehnt", "Fehler", addProfile(a1.data, "x".repeat(41), NOW, 40).error ?? "angelegt", !!addProfile(a1.data, "x".repeat(41), NOW, 40).error);
+  check("Schreiben ok", "ok", saveData(st, SKEY, a1.data).ok ? "ok" : "Fehler", saveData(st, SKEY, a1.data).ok);
+  const back = loadData(st, SKEY);
+  check("Hin und zurück gleich", "gleich", JSON.stringify(back.data) === JSON.stringify(a1.data) ? "gleich" : "verschieden", JSON.stringify(back.data) === JSON.stringify(a1.data));
+  const wFull = saveData(fakeStorage({}, { full: true }), SKEY, a1.data);
+  check("Speicher voll → verständliche Meldung", "… voll …", wFull.ok ? "ok" : wFull.error, !wFull.ok && /voll/.test(wFull.error));
+
+  section("P3: Fittings speichern, ersetzen, sortieren, Räder");
+  const pid = a1.profile.id;
+  let pd = upsertFitting(a1.data, fit("2026-01-10T08:00:00.000Z", "", 40), { id: "A", profileId: pid, bike: " Rennrad blau ", changesMade: "" }, NOW);
+  pd = upsertFitting(pd, fit("2026-02-10T08:00:00.000Z", "", 38), { id: "B", profileId: pid, bike: "Gravel", changesMade: "Sattel 5 mm tiefer" }, NOW);
+  check("Zwei Fittings, Rad ohne Leerzeichen", "2, Rennrad blau", `${pd.fittings.length}, ${pd.fittings.find((f) => f.id === "A").bike}`,
+    pd.fittings.length === 2 && pd.fittings.find((f) => f.id === "A").bike === "Rennrad blau");
+  const d2 = upsertFitting(pd, fit("2026-01-10T08:00:00.000Z", "", 41), { id: "A", profileId: pid, bike: "Rennrad blau", changesMade: "" }, NOW);
+  check("Gleiche id → ersetzt (kein Duplikat)", "2, Knie 41", `${d2.fittings.length}, Knie ${d2.fittings.find((f) => f.id === "A").sideViews.left.metrics.kneeFlexionUT.median}`,
+    d2.fittings.length === 2 && d2.fittings.find((f) => f.id === "A").sideViews.left.metrics.kneeFlexionUT.median === 41);
+  check("Original-Daten unverändert (neues Objekt)", "1 Profil, 0 Fittings", `${a1.data.profiles.length} Profil, ${a1.data.fittings.length} Fittings`, a1.data.fittings.length === 0);
+  check("Neuestes zuerst", "B, A", fittingsOf(pd, pid).map((f) => f.id).join(", "), fittingsOf(pd, pid).map((f) => f.id).join(", ") === "B, A");
+  check("Anderes Profil sieht nichts", "0", fittingsOf(pd, "x").length, fittingsOf(pd, "x").length === 0);
+  check("Räder: zuletzt benutztes zuerst", "Gravel, Rennrad blau", bikesOf(pd, pid).join(", "), bikesOf(pd, pid).join(", ") === "Gravel, Rennrad blau");
+  check("Gespeichertes Fitting trägt Änderung und Zeitpunkt", "Sattel 5 mm tiefer, 2026-03-01…",
+    `${pd.fittings.find((f) => f.id === "B").changesMade}, ${pd.fittings.find((f) => f.id === "B").savedAt}`,
+    pd.fittings.find((f) => f.id === "B").changesMade === "Sattel 5 mm tiefer" && pd.fittings.find((f) => f.id === "B").savedAt === NOW.toISOString());
 } catch (e) {
   check("Test ohne Absturz", "kein Fehler", e.message, false);
   console.error(e);

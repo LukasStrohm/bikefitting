@@ -22,6 +22,8 @@ export async function createPoseDetector(poseConfig, onStatus = () => {}) {
   switch (poseConfig.backend) {
     case "mediapipe":
       return createMediaPipeDetector(poseConfig.mediapipe, onStatus);
+    case "replay":
+      return createReplayDetector(poseConfig.replay, poseConfig.mediapipe.variant);
     default:
       throw new Error(`Unbekanntes Pose-Backend: ${poseConfig.backend}`);
   }
@@ -157,5 +159,17 @@ async function createMediaPipeDetector(mp, onStatus) {
     close() {
       landmarker.close();
     },
+  };
+}
+
+// Backend „replay“: spielt vorgegebene Punkte ab statt ein Modell zu rechnen (Tests, aufgezeichnete Landmarken).
+// replay.poseAt(video, videoTimeMs, variant) liefert eine Pose im Format der Schnittstelle oder null.
+// Kein Download; das Modell heißt nach der gewählten Variante (replay_full / replay_heavy).
+function createReplayDetector(replay, variant) {
+  if (!replay?.poseAt) throw new Error("Replay-Backend ohne poseAt");
+  return {
+    info: { backend: "replay", model: `replay_${variant}`, variant, version: "test", delegate: "CPU" },
+    detect: (video, videoTimeMs) => replay.poseAt(video, videoTimeMs, variant),
+    close() {},
   };
 }

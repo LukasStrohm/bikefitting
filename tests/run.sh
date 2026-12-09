@@ -3,6 +3,7 @@
 #   tests/synthetic.html    Analyse-Pipeline, Metriken, Bewertung, manuelle Korrektur
 #   tests/layout-test.html  Tabellen/Diagramme bei 400 px (Handy) und 960 px, Canvas-Grenzen
 #   tests/m5-smoke.html     App lädt ohne Fehler, Standbild-Editor mit Pointer-/Tastatur-Ereignissen
+#   tests/m7-flow.html      echte App: Video (im Speicher erzeugt) + Replay-Landmarken → Analyse → Speichern → Neuladen → Liste
 # Aufruf (Git Bash, aus beliebigem Ordner):  bash tests/run.sh
 # Optional: PORT=8766 bash tests/run.sh
 # Optional nur bestimmte Testseite(n) (Pfad relativ zum Projektordner, z. B. eine Kopie im scratchpad):
@@ -13,7 +14,7 @@ set -u
 
 # Projektordner = Ordner über diesem Skript
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
-if [ $# -gt 0 ]; then PAGES=("$@"); else PAGES=(tests/synthetic.html tests/layout-test.html tests/m5-smoke.html); fi
+if [ $# -gt 0 ]; then PAGES=("$@"); else PAGES=(tests/synthetic.html tests/layout-test.html tests/m5-smoke.html tests/m7-flow.html); fi
 PORT="${PORT:-8765}"
 SCRATCH="$PROJECT/scratchpad"          # steht in .gitignore
 PROFILE="$SCRATCH/chrome-test-profile" # eigenes Chrome-Profil nur für Tests

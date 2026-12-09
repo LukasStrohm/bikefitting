@@ -155,6 +155,14 @@ export const CONFIG = {
     colors: { manual: "#ffffff", repeat: "#00d0c0", full: "#4c8dff", heavy: "#d36bff", other: "#ffb000" },
   },
 
+  // Speichern im Browser (Meilenstein 7)
+  storage: {
+    key: "bikefit.data",     // Schlüssel im localStorage (Tests nutzen einen eigenen)
+    profileNameMax: 40,      // Zeichen
+    bikeNameMax: 60,
+    changesMax: 500,         // Freitext „Was hast du geändert?“
+  },
+
   overlay: {
     // Punkte mit geringerer confidence werden (in der Rohansicht) nicht gezeichnet
     minConfidence: 0.5,

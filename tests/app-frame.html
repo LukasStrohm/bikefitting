@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="de">
+<head><meta charset="UTF-8"><title>App im Test</title>
+<link rel="stylesheet" href="../css/style.css"></head>
+<body>
+<!-- Lädt die echte App (index.html-Inhalt + app.js) für App-Tests im iframe. Vorher darf die Testseite
+     die Konfiguration anpassen: window.parent.__appTestSetup.configure(CONFIG) – z. B. Replay-Backend
+     statt MediaPipe und eigener Speicherschlüssel. Danach meldet die Seite sich über __onAppReady. -->
+<script type="module">
+const setup = window.parent.__appTestSetup;
+const { CONFIG } = await import("../js/config.js");
+setup?.configure(CONFIG);
+const html = await (await fetch("../index.html", { cache: "no-store" })).text();
+const body = html.match(/<body>([\s\S]*)<\/body>/)[1].replace(/<script[\s\S]*?<\/script>/g, "");
+document.body.insertAdjacentHTML("afterbegin", body);
+await import("../js/app.js");
+window.parent.__onAppReady?.(window);
+</script>
+</body>
+</html>

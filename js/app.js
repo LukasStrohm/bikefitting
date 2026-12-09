@@ -13,6 +13,9 @@ import {
   summarizeRepeatability, judgeModels, manualMetricValues, applyManual,
 } from "./manual.js";
 import { createMarkerEditor } from "./marker.js";
+import {
+  browserStorage, loadData, saveData, emptyData, addProfile, selectProfile, upsertFitting, fittingsOf, bikesOf, newId,
+} from "./storage.js";
 
 const $ = (id) => document.getElementById(id);
 const fileInput = $("side-video-input");
@@ -60,7 +63,7 @@ let runViews = [];        // je Modellvariante der letzte Lauf, aufbereitet: [{l
 let manual = null;        // manuelle Korrektur: { frames, marks, source } (gehört zum Video, nicht zum Modell)
 let manualValues = {};    // manuelle Werte je Metrik (manual.js)
 let assessment = null;    // Bewertung + Empfehlungen
-let fitting = null;       // Fitting-Daten (Speichern folgt in Meilenstein 7)
+let fitting = null;       // Fitting-Daten dieses Videos (gespeichert wird erst mit „Fitting speichern“)
 let cancelRequested = false;
 let lastVideoTime = -1;
 
@@ -242,10 +245,165 @@ for (const el of [crankInput, goalSelect, intensitySelect]) {
   el.addEventListener("change", () => { readInputs(); if (analysis) updateProcessing(); });
 }
 
+// --- Profile und Speichern (Meilenstein 7) ----------------------------------
+// Daten nur im localStorage dieses Browsers (storage.js). Ein Video = eine Sitzung: erneutes Speichern
+// ersetzt den Eintrag dieser Sitzung, ein neues Video ergibt einen neuen Eintrag.
+const SC = CONFIG.storage;
+const store = browserStorage();
+const profileSelect = $("profile-select");
+const profileNewEl = $("profile-new");
+const profileName = $("profile-name");
+const profileError = $("profile-error");
+const bikeInput = $("bike-input");
+const changesInput = $("changes-input");
+const saveBtn = $("save-btn");
+const NEW_PROFILE = "__new";
+const SIDE_SHORT = { left: "links", right: "rechts" };
+let saved = emptyData();          // gespeicherte Profile und Fittings
+let storageOk = false;            // false: nicht lesbar/beschädigt -> nichts schreiben
+let session = { id: null, sig: null, savedAt: null };   // Eintrag dieser Sitzung
+
+profileName.maxLength = SC.profileNameMax;
+bikeInput.maxLength = SC.bikeNameMax;
+changesInput.maxLength = SC.changesMax;
+
+const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const currentProfileId = () => (profileSelect.value && profileSelect.value !== NEW_PROFILE ? profileSelect.value : null);
+// Vergleich „seit dem Speichern geändert?“ ohne Datum und Freitext
+const sigOf = (f) => (f ? JSON.stringify({ ...f, date: null, changesMade: null }) : null);
+const dateText = (iso) => new Date(iso).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
+
+function showStorageError(msg) {
+  const el = $("storage-error");
+  el.hidden = !msg;
+  el.textContent = msg ?? "";
+}
+
+// Neuen Stand schreiben; nur bei Erfolg übernehmen
+function commit(next) {
+  const r = saveData(store, SC.key, next);
+  if (!r.ok) { showStorageError(r.error); return false; }
+  saved = next;
+  showStorageError(null);
+  return true;
+}
+
+function renderProfiles() {
+  profileSelect.replaceChildren(...saved.profiles.map((p) => new Option(p.name, p.id)), new Option("+ Neues Profil …", NEW_PROFILE));
+  const cur = saved.profiles.find((p) => p.id === saved.lastProfileId) ?? saved.profiles[0];
+  profileSelect.value = cur ? cur.id : NEW_PROFILE;
+  profileNewEl.hidden = profileSelect.value !== NEW_PROFILE;
+  renderBikes();
+}
+
+// Vorschläge für das Rad: Räder aus den Fittings dieses Profils (zuletzt benutztes zuerst)
+function renderBikes() {
+  const bikes = bikesOf(saved, currentProfileId());
+  $("bike-list").replaceChildren(...bikes.map((b) => new Option(b)));
+  if (!bikeInput.value && bikes.length) bikeInput.value = bikes[0];
+}
+
+profileSelect.addEventListener("change", () => {
+  profileNewEl.hidden = profileSelect.value !== NEW_PROFILE;
+  if (profileSelect.value === NEW_PROFILE) { profileName.focus(); }
+  else if (storageOk) commit(selectProfile(saved, profileSelect.value));   // beim nächsten Start wieder gewählt
+  renderBikes();
+  renderHistory();
+  renderSave();
+});
+
+$("profile-add").addEventListener("click", () => {
+  const r = addProfile(saved, profileName.value, new Date(), SC.profileNameMax);
+  profileError.hidden = !r.error;
+  profileError.textContent = r.error ?? "";
+  if (r.error) return;
+  if (!storageOk) { profileError.hidden = false; profileError.textContent = "Speichern nicht möglich (siehe rote Meldung)."; return; }
+  if (!commit(r.data)) return;
+  profileName.value = "";
+  renderProfiles();
+  renderHistory();
+  renderSave();
+});
+
+// Kann gespeichert werden? Sonst der Grund
+function saveBlocker() {
+  if (!storageOk) return "Speichern nicht möglich (siehe rote Meldung in Karte 1).";
+  if (!analysis) return "Erst ein Video analysieren.";
+  if (!fitting) return "Erst den Zeitlupenfaktor wählen (Karte 2) – vorher gibt es kein Fitting.";
+  if (!currentProfileId()) return "Erst in Karte 1 ein Profil anlegen oder wählen.";
+  return null;
+}
+
+function renderSave() {
+  const blocker = saveBlocker();
+  saveBtn.disabled = !!blocker;
+  saveBtn.textContent = session.id ? "Gespeicherten Eintrag aktualisieren" : "Fitting speichern";
+  let text = blocker ?? "";
+  if (!blocker && session.id) {
+    text = sigOf(fitting) === session.sig
+      ? `Gespeichert (${dateText(session.savedAt)}).`
+      : "Seit dem Speichern geändert – „aktualisieren“ ersetzt den gespeicherten Eintrag.";
+  }
+  $("save-status").textContent = text;
+}
+
+saveBtn.addEventListener("click", () => {
+  if (saveBlocker()) return;
+  const id = session.id ?? newId();
+  const now = new Date();
+  const next = upsertFitting(saved, fitting, {
+    id, profileId: currentProfileId(), bike: bikeInput.value, changesMade: changesInput.value,
+  }, now);
+  if (commit(next)) session = { id, sig: sigOf(fitting), savedAt: now.toISOString() };
+  renderBikes();
+  renderHistory();
+  renderSave();
+});
+
+// Karte 6: gespeicherte Fittings des gewählten Profils (Vergleich folgt in 7b)
+function renderHistory() {
+  const el = $("history-list");
+  const pid = currentProfileId();
+  if (!pid) {
+    el.innerHTML = `<p class="hint">${saved.profiles.length ? "Kein Profil gewählt." : "Noch kein Profil angelegt (Karte 1)."}</p>`;
+    return;
+  }
+  const list = fittingsOf(saved, pid);
+  if (!list.length) {
+    el.innerHTML = `<p class="hint">Noch keine Fittings für dieses Profil gespeichert.</p>`;
+    return;
+  }
+  const rows = list.map((f) => {
+    const side = f.sideViews.left ? "left" : "right";
+    const k = f.sideViews[side]?.metrics.kneeFlexionUT;
+    const knee = k?.median == null ? "–" : `${k.source === "manual" ? "✋ " : ""}${num(k.median, 1)}°`;
+    return `<tr${f.id === session.id ? ' aria-current="true"' : ""}><td>${dateText(f.date)}</td><td>${escapeHtml(f.bike || "–")}</td>` +
+      `<td>${SIDE_SHORT[side]}</td><td>${escapeHtml(f.model.variant ?? f.model.model)}</td><td class="num">${knee}</td>` +
+      `<td class="note">${escapeHtml(f.changesMade || "–")}</td></tr>`;
+  }).join("");
+  el.innerHTML = `
+    <div class="table-scroll"><table>
+      <thead><tr><th>Datum</th><th>Rad</th><th>Seite</th><th>Modell</th><th>Kniebeugung UT</th><th>Geändert seit davor</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+}
+
+// Gespeicherte Daten beim Start laden
+{
+  const r = loadData(store, SC.key);
+  storageOk = r.ok;
+  if (r.ok) saved = r.data;
+  else showStorageError(r.error);
+  renderProfiles();
+  renderHistory();
+  renderSave();
+}
+
 // --- Video auswählen -------------------------------------------------------
 fileInput.addEventListener("change", async () => {
   const file = fileInput.files[0];
   if (!file) return;
+  session = { id: null, sig: null, savedAt: null };   // neues Video = neuer Eintrag beim Speichern
 
   // Video bleibt auf dem Gerät: nur eine lokale Browser-URL
   if (currentUrl) URL.revokeObjectURL(currentUrl);
@@ -263,6 +421,8 @@ fileInput.addEventListener("change", async () => {
   analysis = processed = metrics = metricsEff = assessment = fitting = manual = null;
   manualValues = {};
   snapshots.clear();
+  renderSave();
+  renderHistory();
   // Bildrate messen, sobald das erste Bild da ist (Video spielt dazu kurz stumm)
   videoFrameRate = null;
   frameRatePromise = new Promise((resolve, reject) => {
@@ -414,6 +574,7 @@ function updateProcessing() {
   assessment = assess(metricsEff, inputs, CONFIG);
   fitting = processed.timeScale.pending ? null : buildFitting();
   renderResults();
+  renderSave();
   drawAnalyzedAt(video.currentTime);
 }
 
