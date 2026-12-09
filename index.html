@@ -46,12 +46,15 @@
         <legend>Profil und Rad</legend>
         <p class="row">
           <label for="profile-select">Profil:</label>
-          <select id="profile-select"></select>
+          <select id="profile-select" hidden></select>
+          <span id="profile-none" class="hint">Noch kein Profil – bitte anlegen.</span>
+          <button type="button" id="profile-new-btn" class="secondary small-btn" hidden>Neues Profil</button>
         </p>
         <p class="row" id="profile-new" hidden>
           <label for="profile-name">Neues Profil:</label>
           <input type="text" id="profile-name" placeholder="z. B. Lukas" autocomplete="off">
           <button type="button" id="profile-add" class="small-btn">Anlegen</button>
+          <button type="button" id="profile-cancel" class="secondary small-btn">Abbrechen</button>
           <span id="profile-error" class="field-error" role="alert" hidden></span>
         </p>
         <p class="row">

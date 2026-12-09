@@ -97,10 +97,17 @@ try {
     /nur in diesem Browser/.test($("history-card").textContent) && shown($("history-card")));
   check("Start: noch kein Fitting gespeichert", "0 Zeilen", `${historyRows(win).length} Zeilen`, historyRows(win).length === 0);
   check("Start: Feld für neues Profil sichtbar", "sichtbar", shown($("profile-new")) ? "sichtbar" : "versteckt", shown($("profile-new")));
+  check("Start: statt Auswahl „Noch kein Profil“", "Auswahl versteckt, Hinweis sichtbar",
+    `Auswahl ${shown($("profile-select")) ? "sichtbar" : "versteckt"}, Hinweis ${shown($("profile-none")) ? "sichtbar" : "versteckt"}`,
+    !shown($("profile-select")) && shown($("profile-none")));
   setValue(win, "profile-name", "Test");
   $("profile-add").click();
   check("Profil „Test“ angelegt und gewählt", "Test", $("profile-select").selectedOptions[0]?.textContent, $("profile-select").selectedOptions[0]?.textContent === "Test");
   check("Nach dem Anlegen: Feld für neues Profil ausgeblendet", "versteckt", shown($("profile-new")) ? "sichtbar" : "versteckt", !shown($("profile-new")));
+  check("Nach dem Anlegen: Auswahl und Knopf „Neues Profil“ sichtbar", "beide sichtbar",
+    `${shown($("profile-select")) ? "Auswahl" : "–"}, ${shown($("profile-new-btn")) ? "Knopf" : "–"}`, shown($("profile-select")) && shown($("profile-new-btn")));
+  check("Auswahl enthält nur Profile (keine Aktion)", "Test", [...$("profile-select").options].map((o) => o.textContent).join(", "),
+    [...$("profile-select").options].map((o) => o.textContent).join(", ") === "Test");
   check("Ohne Fehler: keine rote Speicher-Meldung", "versteckt", shown($("storage-error")) ? "sichtbar" : "versteckt", !shown($("storage-error")));
   setValue(win, "bike-input", "Testrad");
 
@@ -142,6 +149,24 @@ try {
   check("Rad-Vorschlag „Testrad“", "Testrad", [...$("bike-list").options].map((o) => o.value).join(", "),
     [...$("bike-list").options].some((o) => o.value === "Testrad"));
   check("Ohne Video: Speichern gesperrt", "gesperrt", $("save-btn").disabled ? "gesperrt" : "frei", $("save-btn").disabled);
+
+  // Profil wechseln: „Neues Profil“ öffnet die Zeile, „Abbrechen“ schließt sie, neues Profil ist leer
+  $("profile-new-btn").click();
+  check("Knopf „Neues Profil“ öffnet die Zeile", "sichtbar", shown($("profile-new")) ? "sichtbar" : "versteckt", shown($("profile-new")));
+  $("profile-cancel").click();
+  check("„Abbrechen“ schließt sie, Profil bleibt", "versteckt, Test",
+    `${shown($("profile-new")) ? "sichtbar" : "versteckt"}, ${$("profile-select").selectedOptions[0]?.textContent}`,
+    !shown($("profile-new")) && $("profile-select").selectedOptions[0]?.textContent === "Test");
+  $("profile-new-btn").click();
+  setValue(win, "profile-name", "Zweit");
+  $("profile-add").click();
+  check("Zweites Profil angelegt und gewählt, noch ohne Fittings", "Zweit, 0 Zeilen",
+    `${$("profile-select").selectedOptions[0]?.textContent}, ${historyRows(win).length} Zeilen`,
+    $("profile-select").selectedOptions[0]?.textContent === "Zweit" && historyRows(win).length === 0);
+  setValue(win, "profile-select", $("profile-select").options[0].value);   // zurück zu „Test“
+  check("Zurück zu „Test“: Liste wieder da", "Test, 1 Zeile",
+    `${$("profile-select").selectedOptions[0]?.textContent}, ${historyRows(win).length} Zeilen`,
+    $("profile-select").selectedOptions[0]?.textContent === "Test" && historyRows(win).length === 1);
 
   // --- 4. Zweites Fitting (neue Sitzung = neuer Eintrag) ---
   setValue(win, "bike-input", "Testrad");

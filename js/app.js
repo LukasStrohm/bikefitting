@@ -257,7 +257,6 @@ const profileError = $("profile-error");
 const bikeInput = $("bike-input");
 const changesInput = $("changes-input");
 const saveBtn = $("save-btn");
-const NEW_PROFILE = "__new";
 const SIDE_SHORT = { left: "links", right: "rechts" };
 let saved = emptyData();          // gespeicherte Profile und Fittings
 let storageOk = false;            // false: nicht lesbar/beschädigt -> nichts schreiben
@@ -268,7 +267,7 @@ bikeInput.maxLength = SC.bikeNameMax;
 changesInput.maxLength = SC.changesMax;
 
 const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const currentProfileId = () => (profileSelect.value && profileSelect.value !== NEW_PROFILE ? profileSelect.value : null);
+const currentProfileId = () => profileSelect.value || null;
 // Vergleich „seit dem Speichern geändert?“ ohne Datum und Freitext
 const sigOf = (f) => (f ? JSON.stringify({ ...f, date: null, changesMade: null }) : null);
 const dateText = (iso) => new Date(iso).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
@@ -288,12 +287,25 @@ function commit(next) {
   return true;
 }
 
+// Auswahl nur mit vorhandenen Profilen; ohne Profil gleich die Zeile zum Anlegen öffnen
 function renderProfiles() {
-  profileSelect.replaceChildren(...saved.profiles.map((p) => new Option(p.name, p.id)), new Option("+ Neues Profil …", NEW_PROFILE));
+  const has = saved.profiles.length > 0;
+  profileSelect.replaceChildren(...saved.profiles.map((p) => new Option(p.name, p.id)));
   const cur = saved.profiles.find((p) => p.id === saved.lastProfileId) ?? saved.profiles[0];
-  profileSelect.value = cur ? cur.id : NEW_PROFILE;
-  profileNewEl.hidden = profileSelect.value !== NEW_PROFILE;
+  if (cur) profileSelect.value = cur.id;
+  profileSelect.hidden = !has;
+  $("profile-none").hidden = has;
+  $("profile-new-btn").hidden = !has;
+  showNewProfile(!has);
   renderBikes();
+}
+
+// Zeile „Neues Profil“ öffnen/schließen
+function showNewProfile(open) {
+  profileNewEl.hidden = !open;
+  $("profile-cancel").hidden = !saved.profiles.length;   // ohne Profil gibt es nichts zum Zurückgehen
+  profileError.hidden = true;
+  if (!open) profileName.value = "";
 }
 
 // Vorschläge für das Rad: Räder aus den Fittings dieses Profils (zuletzt benutztes zuerst)
@@ -304,13 +316,15 @@ function renderBikes() {
 }
 
 profileSelect.addEventListener("change", () => {
-  profileNewEl.hidden = profileSelect.value !== NEW_PROFILE;
-  if (profileSelect.value === NEW_PROFILE) { profileName.focus(); }
-  else if (storageOk) commit(selectProfile(saved, profileSelect.value));   // beim nächsten Start wieder gewählt
+  if (storageOk) commit(selectProfile(saved, profileSelect.value));   // beim nächsten Start wieder gewählt
+  bikeInput.value = "";      // Rad des neuen Profils vorschlagen
   renderBikes();
   renderHistory();
   renderSave();
 });
+
+$("profile-new-btn").addEventListener("click", () => { showNewProfile(true); profileName.focus(); });
+$("profile-cancel").addEventListener("click", () => showNewProfile(false));
 
 $("profile-add").addEventListener("click", () => {
   const r = addProfile(saved, profileName.value, new Date(), SC.profileNameMax);
@@ -319,7 +333,6 @@ $("profile-add").addEventListener("click", () => {
   if (r.error) return;
   if (!storageOk) { profileError.hidden = false; profileError.textContent = "Speichern nicht möglich (siehe rote Meldung)."; return; }
   if (!commit(r.data)) return;
-  profileName.value = "";
   renderProfiles();
   renderHistory();
   renderSave();
