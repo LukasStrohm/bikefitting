@@ -689,10 +689,10 @@ try {
 
   section("P2: Schreiben und Profile");
   const st = fakeStorage();
-  const a1 = addProfile(emptyData(), "  Lukas ", NOW);
-  check("Profil angelegt (Leerzeichen entfernt) und gewählt", "Lukas, gewählt", `${a1.profile?.name}, ${a1.data?.lastProfileId === a1.profile?.id ? "gewählt" : "nicht gewählt"}`,
-    a1.profile?.name === "Lukas" && a1.data.lastProfileId === a1.profile.id);
-  check("Gleicher Name (andere Schreibweise) → abgelehnt", "Fehler", addProfile(a1.data, "lukas", NOW).error ?? "angelegt", !!addProfile(a1.data, "lukas", NOW).error);
+  const a1 = addProfile(emptyData(), "  Anna ", NOW);
+  check("Profil angelegt (Leerzeichen entfernt) und gewählt", "Anna, gewählt", `${a1.profile?.name}, ${a1.data?.lastProfileId === a1.profile?.id ? "gewählt" : "nicht gewählt"}`,
+    a1.profile?.name === "Anna" && a1.data.lastProfileId === a1.profile.id);
+  check("Gleicher Name (andere Schreibweise) → abgelehnt", "Fehler", addProfile(a1.data, "anna", NOW).error ?? "angelegt", !!addProfile(a1.data, "anna", NOW).error);
   check("Leerer Name → abgelehnt", "Fehler", addProfile(a1.data, "  ", NOW).error ?? "angelegt", !!addProfile(a1.data, "  ", NOW).error);
   check("Zu langer Name → abgelehnt", "Fehler", addProfile(a1.data, "x".repeat(41), NOW, 40).error ?? "angelegt", !!addProfile(a1.data, "x".repeat(41), NOW, 40).error);
   check("Schreiben ok", "ok", saveData(st, SKEY, a1.data).ok ? "ok" : "Fehler", saveData(st, SKEY, a1.data).ok);
@@ -822,7 +822,7 @@ try {
   const exFit = (id, pid, date, knee = 40) => ({ ...entry({ date, metrics: { kneeFlexionUT: metricOf(knee) } }), id, profileId: pid, changesMade: "", savedAt: date });
   const src = {
     ...emptyStore(),
-    profiles: [{ id: "p1", name: "Lukas", createdAt: HT1 }, { id: "p2", name: "Papa", createdAt: HT1 }],
+    profiles: [{ id: "p1", name: "Anna", createdAt: HT1 }, { id: "p2", name: "Ben", createdAt: HT1 }],
     fittings: [exFit("f1", "p1", HT1), exFit("f2", "p1", HT2, 37), exFit("f3", "p2", HT2)],
     lastProfileId: "p2",
   };
@@ -843,16 +843,16 @@ try {
   section("E2: Zusammenführen mit vorhandenen Daten");
   const mine = {
     ...emptyStore(),
-    profiles: [{ id: "x1", name: "lukas", createdAt: HT1 }, { id: "p2", name: "Anna", createdAt: HT1 }],
+    profiles: [{ id: "x1", name: "anna", createdAt: HT1 }, { id: "p2", name: "Carla", createdAt: HT1 }],
     fittings: [exFit("f1", "x1", HT1, 50), exFit("m1", "x1", HT2)],
     lastProfileId: "x1",
   };
   const mineBefore = JSON.stringify(mine);
   mg = mergeImport(mine, parseImport(fileText));
-  check("Gleicher Name (ohne Groß/Klein) → gleiches Profil", "Lukas → x1", mg.data.fittings.find((f) => f.id === "f2")?.profileId,
+  check("Gleicher Name (ohne Groß/Klein) → gleiches Profil", "Anna → x1", mg.data.fittings.find((f) => f.id === "f2")?.profileId,
     mg.data.fittings.find((f) => f.id === "f2")?.profileId === "x1" && mg.stats.profilesMerged === 1);
-  const papa = mg.data.profiles.find((p) => p.name === "Papa");
-  check("Kennung schon vergeben (anderer Name) → neue Kennung", "≠ p2", papa?.id, papa && papa.id !== "p2" && mg.data.fittings.find((f) => f.id === "f3")?.profileId === papa.id);
+  const ben = mg.data.profiles.find((p) => p.name === "Ben");
+  check("Kennung schon vergeben (anderer Name) → neue Kennung", "≠ p2", ben?.id, ben && ben.id !== "p2" && mg.data.fittings.find((f) => f.id === "f3")?.profileId === ben.id);
   check("Vorhandenes Fitting mit gleicher Kennung bleibt (nicht überschrieben)", "50,0",
     f1(mg.data.fittings.find((f) => f.id === "f1").sideViews.left.metrics.kneeFlexionUT.median),
     mg.data.fittings.filter((f) => f.id === "f1").length === 1 && mg.data.fittings.find((f) => f.id === "f1").sideViews.left.metrics.kneeFlexionUT.median > 49);
@@ -880,7 +880,7 @@ try {
   bad("Ungültiges Datum", (d) => { d.fittings[0].date = "gestern"; }, "Datum");
   bad("Rad zu lang", (d) => { d.fittings[0].bike = "x".repeat(CONFIG.storage.bikeNameMax + 1); }, "Rad");
   bad("Doppelte Fitting-Kennung", (d) => { d.fittings[1].id = d.fittings[0].id; }, "doppelt");
-  bad("Doppelter Profilname", (d) => { d.profiles[1].name = "LUKAS"; }, "doppelt");
+  bad("Doppelter Profilname", (d) => { d.profiles[1].name = "ANNA"; }, "doppelt");
   bad("Empfehlungstext kein Text", (d) => { d.fittings[0].sideViews.left.recommendations = [{ action: { evil: 1 } }]; }, "Empfehlungen");
 } catch (e) {
   check("Test ohne Absturz", "kein Fehler", e.message, false);

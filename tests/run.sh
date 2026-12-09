@@ -41,7 +41,7 @@ cleanup() {
     wait "$SERVER_PID" 2>/dev/null
   fi
   # Nur die Test-Chrome-Instanz beenden: Filter auf den Profilpfad im scratchpad.
-  # Lukas' eigener Chrome hat diesen Pfad nicht in der Kommandozeile.
+  # Der normal genutzte Chrome hat diesen Pfad nicht in der Kommandozeile.
   local filter
   filter="$(cygpath -w "$PROFILE")"
   powershell.exe -NoProfile -NonInteractive -Command "
